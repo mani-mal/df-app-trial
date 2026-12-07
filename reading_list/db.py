@@ -147,6 +147,20 @@ def count_open_loans_for_member(conn, member_id):
     return row[0]
 
 
+def list_overdue_open_loans(conn, today_iso):
+    rows = conn.execute(
+        "SELECT loans.id AS loan_id, loans.book_id, books.title, loans.member_id, "
+        "members.name, members.email, loans.due_on "
+        "FROM loans "
+        "JOIN books ON books.id = loans.book_id "
+        "JOIN members ON members.id = loans.member_id "
+        "WHERE loans.returned_on IS NULL AND loans.due_on < ? "
+        "ORDER BY loans.due_on, loans.id",
+        (today_iso,),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
 def count_overdue_open_loans_for_member(conn, member_id, today_iso):
     row = conn.execute(
         "SELECT COUNT(*) FROM loans "

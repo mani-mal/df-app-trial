@@ -1,10 +1,10 @@
 from contextlib import asynccontextmanager
-from datetime import timedelta
+from datetime import date, timedelta
 from typing import Optional
 
 from fastapi import FastAPI, Query
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from reading_list import clock
@@ -280,4 +280,68 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
     ):
         return db.list_loans(conn, member_id=member_id, open=open)
 
+    @app.get("/reports/overdue")
+    def overdue_report(
+        format: Optional[str] = Query(None),
+        min_days: Optional[int] = Query(None, ge=1),
+    ):
+        today = clock.today()
+        rows = db.list_overdue_open_loans(conn, today.isoformat())
+        entries = []
+        for row in rows:
+            days_overdue = (
+                today - date.fromisoformat(row["due_on"])
+            ).days
+            if min_days is not None and days_overdue < min_days:
+                continue
+            entries.append(
+                (
+                    row["loan_id"],
+                    row["book_id"],
+                    row["title"],
+                    row["member_id"],
+                    row["name"],
+                    row["email"],
+                    row["due_on"],
+                    days_overdue,
+                )
+            )
+        entries.sort(key=lambda entry: (-entry[7], entry[0]))
+        if format == "csv":
+            return Response(
+                content=_render_csv(entries),
+                media_type="text/csv",
+            )
+        return [
+            {
+                "loan_id": entry[0],
+                "book_id": entry[1],
+                "title": entry[2],
+                "member_id": entry[3],
+                "name": entry[4],
+                "email": entry[5],
+                "due_on": entry[6],
+                "days_overdue": entry[7],
+            }
+            for entry in entries
+        ]
+
     return app
+
+
+def _render_csv(entries) -> str:
+    header = ",".join(
+        _csv_field(name) for name in ("loan_id", "book_id", "title", "member_id", "name", "email", "due_on", "days_overdue")
+    )
+    lines = [header]
+    for entry in entries:
+        lines.append(",".join(_csv_field(value) for value in entry))
+    return "\r\n".join(lines) + "\r\n"
+
+
+def _csv_field(value) -> str:
+    text = str(value)
+    if any(ch in text for ch in ',"\r\n'):
+        text = text.replace('"', '""')
+        text = f'"{text}"'
+    return text
