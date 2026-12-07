@@ -25,6 +25,20 @@ class BookUpdate(BaseModel):
     copies: Optional[int] = Field(default=None, ge=1, strict=True)
 
 
+class MemberCreate(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    name: str
+    email: str
+
+
+class MemberUpdate(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    name: Optional[str] = None
+    email: Optional[str] = None
+
+
 class _ApiError(Exception):
     def __init__(self, status_code: int, message: str):
         super().__init__(status_code, message)
@@ -135,6 +149,70 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
         if book is None:
             raise _ApiError(404, "book not found")
         conn.execute("DELETE FROM books WHERE id = ?", (book_id,))
+        conn.commit()
+        return None
+
+    @app.post("/members", status_code=201)
+    def create_member(payload: MemberCreate):
+        try:
+            member_id = db.add_member(conn, payload.name, payload.email)
+        except ValueError as exc:
+            raise _value_error_to_api_error(exc)
+        return db.get_member(conn, member_id)
+
+    @app.get("/members")
+    def list_members(q: Optional[str] = Query(None)):
+        members = db.list_members(conn)
+        if q is not None:
+            needle = q.lower()
+            members = [
+                member
+                for member in members
+                if needle in member["name"].lower() or needle in member["email"].lower()
+            ]
+        return members
+
+    @app.get("/members/{member_id}")
+    def get_member(member_id: int):
+        member = db.get_member(conn, member_id)
+        if member is None:
+            raise _ApiError(404, "member not found")
+        return member
+
+    @app.patch("/members/{member_id}")
+    def update_member(member_id: int, payload: MemberUpdate):
+        declared = set(MemberUpdate.model_fields)
+        if not payload.model_fields_set & declared:
+            raise _ApiError(422, "no fields to update")
+        member = db.get_member(conn, member_id)
+        if member is None:
+            raise _ApiError(404, "member not found")
+        new_name = payload.name if payload.name is not None else member["name"]
+        new_email = payload.email if payload.email is not None else member["email"]
+        name = str(new_name).strip()
+        if not name:
+            raise _ApiError(422, "name must not be blank")
+        email = str(new_email).lower()
+        if email.count("@") != 1:
+            raise _ApiError(422, "email must contain exactly one '@'")
+        row = conn.execute(
+            "SELECT 1 FROM members WHERE email = ? AND id != ?", (email, member_id)
+        ).fetchone()
+        if row is not None:
+            raise _ApiError(409, "email already exists")
+        conn.execute(
+            "UPDATE members SET name = ?, email = ? WHERE id = ?",
+            (name, email, member_id),
+        )
+        conn.commit()
+        return db.get_member(conn, member_id)
+
+    @app.delete("/members/{member_id}", status_code=204)
+    def delete_member(member_id: int):
+        member = db.get_member(conn, member_id)
+        if member is None:
+            raise _ApiError(404, "member not found")
+        conn.execute("DELETE FROM members WHERE id = ?", (member_id,))
         conn.commit()
         return None
 

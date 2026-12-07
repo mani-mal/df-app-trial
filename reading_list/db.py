@@ -74,7 +74,7 @@ def add_member(conn, name, email):
     name = str(name).strip()
     if not name:
         raise ValueError("name must not be blank")
-    email = str(email)
+    email = str(email).lower()
     if email.count("@") != 1:
         raise ValueError("email must contain exactly one '@'")
     row = conn.execute("SELECT 1 FROM members WHERE email = ?", (email,)).fetchone()
@@ -92,3 +92,8 @@ def get_member(conn, member_id):
         "SELECT * FROM members WHERE id = ?", (member_id,)
     ).fetchone()
     return dict(row) if row is not None else None
+
+
+def list_members(conn):
+    rows = conn.execute("SELECT * FROM members ORDER BY name, id").fetchall()
+    return [dict(row) for row in rows]
