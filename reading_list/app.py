@@ -1,10 +1,11 @@
 from contextlib import asynccontextmanager
 from datetime import date, timedelta
+from pathlib import Path
 from typing import Optional
 
 from fastapi import FastAPI, Query
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from reading_list import clock
@@ -87,6 +88,13 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
         message = str(exc)
         status = 409 if "already exists" in message else 422
         return _ApiError(status, message)
+
+    @app.get("/", include_in_schema=False)
+    def index():
+        return FileResponse(
+            Path(__file__).resolve().parent / "static" / "index.html",
+            media_type="text/html",
+        )
 
     @app.post("/books", status_code=201)
     def create_book(payload: BookCreate):
