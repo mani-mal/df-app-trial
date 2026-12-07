@@ -1,10 +1,13 @@
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from typing import Optional
 
 from fastapi import FastAPI, Query
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
+
+from reading_list import clock
 
 
 class BookCreate(BaseModel):
@@ -37,6 +40,14 @@ class MemberUpdate(BaseModel):
 
     name: Optional[str] = None
     email: Optional[str] = None
+
+
+class LoanCreate(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    book_id: int
+    member_id: int
+    days: Optional[int] = Field(default=None, ge=1, le=60, strict=True)
 
 
 class _ApiError(Exception):
@@ -101,13 +112,17 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
         if author is not None:
             needle = author.lower()
             books = [book for book in books if book["author"].lower() == needle]
-        return books[offset : offset + limit]
+        page = books[offset : offset + limit]
+        for book in page:
+            book["available"] = book["copies"] - db.count_open_loans_for_book(conn, book["id"])
+        return page
 
     @app.get("/books/{book_id}")
     def get_book(book_id: int):
         book = db.get_book(conn, book_id)
         if book is None:
             raise _ApiError(404, "book not found")
+        book["available"] = book["copies"] - db.count_open_loans_for_book(conn, book_id)
         return book
 
     @app.patch("/books/{book_id}")
@@ -124,6 +139,9 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
             payload.isbn if "isbn" in (payload.model_fields_set & declared) else book["isbn"]
         )
         new_copies = payload.copies if payload.copies is not None else book["copies"]
+        open_loans = db.count_open_loans_for_book(conn, book_id)
+        if new_copies < open_loans:
+            raise _ApiError(409, "cannot lower copies below open loans")
         try:
             # Mask this book's own isbn so the duplicate check in db.add_book
             # does not flag the book itself, then validate via a scratch row.
@@ -148,6 +166,9 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
         book = db.get_book(conn, book_id)
         if book is None:
             raise _ApiError(404, "book not found")
+        if db.count_open_loans_for_book(conn, book_id) > 0:
+            raise _ApiError(409, "book has open loans")
+        conn.execute("DELETE FROM loans WHERE book_id = ?", (book_id,))
         conn.execute("DELETE FROM books WHERE id = ?", (book_id,))
         conn.commit()
         return None
@@ -212,8 +233,51 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
         member = db.get_member(conn, member_id)
         if member is None:
             raise _ApiError(404, "member not found")
+        if db.count_open_loans_for_member(conn, member_id) > 0:
+            raise _ApiError(409, "member has open loans")
+        conn.execute("DELETE FROM loans WHERE member_id = ?", (member_id,))
         conn.execute("DELETE FROM members WHERE id = ?", (member_id,))
         conn.commit()
         return None
+
+    @app.post("/loans", status_code=201)
+    def create_loan(payload: LoanCreate):
+        book = db.get_book(conn, payload.book_id)
+        if book is None:
+            raise _ApiError(404, "book not found")
+        member = db.get_member(conn, payload.member_id)
+        if member is None:
+            raise _ApiError(404, "member not found")
+        if db.count_open_loans_for_book(conn, payload.book_id) >= book["copies"]:
+            raise _ApiError(409, "no copies available")
+        today = clock.today()
+        if (
+            db.count_overdue_open_loans_for_member(conn, payload.member_id, today.isoformat())
+            > 0
+        ):
+            raise _ApiError(409, "member has overdue loans")
+        loaned_on = today.isoformat()
+        days = payload.days if payload.days is not None else 14
+        due_on = (today + timedelta(days=days)).isoformat()
+        loan_id = db.add_loan(conn, payload.book_id, payload.member_id, loaned_on, due_on)
+        return db.get_loan(conn, loan_id)
+
+    @app.post("/loans/{loan_id}/return")
+    def return_loan(loan_id: int):
+        loan = db.get_loan(conn, loan_id)
+        if loan is None:
+            raise _ApiError(404, "loan not found")
+        if loan["returned_on"] is not None:
+            raise _ApiError(409, "loan already returned")
+        if not db.return_loan(conn, loan_id, clock.today().isoformat()):
+            raise _ApiError(409, "loan already returned")
+        return db.get_loan(conn, loan_id)
+
+    @app.get("/loans")
+    def list_loans(
+        member_id: Optional[int] = Query(None),
+        open: Optional[bool] = Query(None),
+    ):
+        return db.list_loans(conn, member_id=member_id, open=open)
 
     return app

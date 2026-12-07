@@ -154,6 +154,7 @@ class TestListBooks:
             "author": "Frank Herbert",
             "isbn": "9780441172719",
             "copies": 2,
+            "available": 2,
         }]
 
     def test_author_filter_case_insensitive_exact_match(self, client):
@@ -262,6 +263,7 @@ class TestGetBook:
             "author": "Frank Herbert",
             "isbn": "9780441172719",
             "copies": 2,
+            "available": 2,
         }
 
     def test_unknown_id_is_404(self, client):
@@ -377,6 +379,7 @@ class TestPatchBook:
             "author": "Frank Herbert",
             "isbn": "111",
             "copies": 1,
+            "available": 1,
         }
 
 

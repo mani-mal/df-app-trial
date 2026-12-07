@@ -97,3 +97,69 @@ def get_member(conn, member_id):
 def list_members(conn):
     rows = conn.execute("SELECT * FROM members ORDER BY name, id").fetchall()
     return [dict(row) for row in rows]
+
+
+def add_loan(conn, book_id, member_id, loaned_on, due_on):
+    cur = conn.execute(
+        "INSERT INTO loans (book_id, member_id, loaned_on, due_on) VALUES (?, ?, ?, ?)",
+        (book_id, member_id, loaned_on, due_on),
+    )
+    conn.commit()
+    return cur.lastrowid
+
+
+def get_loan(conn, loan_id):
+    row = conn.execute("SELECT * FROM loans WHERE id = ?", (loan_id,)).fetchone()
+    return dict(row) if row is not None else None
+
+
+def list_loans(conn, member_id=None, open=None):
+    query = "SELECT * FROM loans"
+    clauses = []
+    params = []
+    if member_id is not None:
+        clauses.append("member_id = ?")
+        params.append(member_id)
+    if open is True:
+        clauses.append("returned_on IS NULL")
+    if open is False:
+        clauses.append("returned_on IS NOT NULL")
+    if clauses:
+        query += " WHERE " + " AND ".join(clauses)
+    query += " ORDER BY loaned_on, id"
+    rows = conn.execute(query, params).fetchall()
+    return [dict(row) for row in rows]
+
+
+def count_open_loans_for_book(conn, book_id):
+    row = conn.execute(
+        "SELECT COUNT(*) FROM loans WHERE book_id = ? AND returned_on IS NULL",
+        (book_id,),
+    ).fetchone()
+    return row[0]
+
+
+def count_open_loans_for_member(conn, member_id):
+    row = conn.execute(
+        "SELECT COUNT(*) FROM loans WHERE member_id = ? AND returned_on IS NULL",
+        (member_id,),
+    ).fetchone()
+    return row[0]
+
+
+def count_overdue_open_loans_for_member(conn, member_id, today_iso):
+    row = conn.execute(
+        "SELECT COUNT(*) FROM loans "
+        "WHERE member_id = ? AND returned_on IS NULL AND due_on < ?",
+        (member_id, today_iso),
+    ).fetchone()
+    return row[0]
+
+
+def return_loan(conn, loan_id, returned_on):
+    cur = conn.execute(
+        "UPDATE loans SET returned_on = ? WHERE id = ? AND returned_on IS NULL",
+        (returned_on, loan_id),
+    )
+    conn.commit()
+    return cur.rowcount > 0
