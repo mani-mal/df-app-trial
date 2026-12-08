@@ -1,15 +1,21 @@
+import sqlite3
+import time
+import uuid
 from contextlib import asynccontextmanager
 from datetime import date, timedelta
 from pathlib import Path
-from threading import Lock
 from typing import Optional
 
-from fastapi import FastAPI, Query
+from fastapi import Depends, FastAPI, Query
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from reading_list import clock
+
+_BUSY_TIMEOUT_MS = 100
+_BUSY_MAX_WAIT_SECONDS = 0.3
+_BUSY_RETRY_DELAY_SECONDS = 0.02
 
 
 class BookCreate(BaseModel):
@@ -59,16 +65,66 @@ class _ApiError(Exception):
         self.message = message
 
 
+def _is_database_busy(exc: sqlite3.Error) -> bool:
+    message = str(exc)
+    return message == "database is locked" or message.startswith(
+        "database table is locked"
+    )
+
+
+def _retry_on_locked(conn, operation):
+    deadline = time.monotonic() + _BUSY_MAX_WAIT_SECONDS
+    while True:
+        try:
+            return operation()
+        except sqlite3.OperationalError as exc:
+            if not _is_database_busy(exc) or time.monotonic() >= deadline:
+                raise
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
+            time.sleep(_BUSY_RETRY_DELAY_SECONDS)
+
+
 def create_app(db_path: str = "reading_list.db") -> FastAPI:
     from reading_list import db
 
-    conn = db.connect(db_path, check_same_thread=False)
-    write_lock = Lock()
+    if db_path == ":memory:":
+        db_path = f"file:reading-list-{uuid.uuid4().hex}?mode=memory&cache=shared"
+        use_uri = True
+    else:
+        use_uri = False
+
+    def open_request_db():
+        return db.connect(db_path, check_same_thread=False, uri=use_uri)
+
+    def release_request_db(conn):
+        try:
+            conn.rollback()
+        except sqlite3.Error:
+            pass
+        conn.close()
+
+    def request_db():
+        conn = open_request_db()
+        try:
+            conn.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS}")
+        except sqlite3.Error:
+            release_request_db(conn)
+            raise
+        try:
+            yield conn
+        finally:
+            release_request_db(conn)
 
     @asynccontextmanager
     async def lifespan(app):
-        yield
-        conn.close()
+        keeper = open_request_db()
+        try:
+            yield
+        finally:
+            release_request_db(keeper)
 
     app = FastAPI(title="M2 Books API", lifespan=lifespan)
 
@@ -86,10 +142,30 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
             parts.append(f"{location}: {error['msg']}" if location else str(error["msg"]))
         return JSONResponse(status_code=422, content={"detail": "; ".join(parts)})
 
+    @app.exception_handler(sqlite3.OperationalError)
+    async def database_busy_handler(request, exc: sqlite3.OperationalError):
+        if _is_database_busy(exc):
+            return JSONResponse(
+                status_code=503, content={"detail": "the database is busy, try again"}
+            )
+        raise exc
+
     def _value_error_to_api_error(exc: ValueError) -> _ApiError:
         message = str(exc)
         status = 409 if "already exists" in message else 422
         return _ApiError(status, message)
+
+    def _require_book_or_404(conn, book_id):
+        book = db.get_book(conn, book_id)
+        if book is None:
+            raise _ApiError(404, "book not found")
+        return book
+
+    def _require_member_or_404(conn, member_id):
+        member = db.get_member(conn, member_id)
+        if member is None:
+            raise _ApiError(404, "member not found")
+        return member
 
     @app.get("/", include_in_schema=False)
     def index():
@@ -99,260 +175,335 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
         )
 
     @app.post("/books", status_code=201)
-    def create_book(payload: BookCreate):
-        try:
-            book_id = db.add_book(
+    def create_book(payload: BookCreate, conn=Depends(request_db)):
+        def add():
+            return db.add_book(
                 conn,
                 payload.title,
                 payload.author,
                 isbn=payload.isbn,
                 copies=payload.copies if payload.copies is not None else 1,
             )
+
+        try:
+            book_id = _retry_on_locked(conn, add)
         except ValueError as exc:
             raise _value_error_to_api_error(exc)
-        return db.get_book(conn, book_id)
+        return _retry_on_locked(conn, lambda: db.get_book(conn, book_id))
 
     @app.get("/books")
     def list_books(
         author: Optional[str] = Query(None),
         limit: int = Query(50, ge=1, le=100),
         offset: int = Query(0, ge=0),
+        conn=Depends(request_db),
     ):
-        books = db.list_books(conn)
-        if author is not None:
-            needle = author.lower()
-            books = [book for book in books if book["author"].lower() == needle]
-        page = books[offset : offset + limit]
-        for book in page:
-            book["available"] = book["copies"] - db.count_open_loans_for_book(conn, book["id"])
-        return page
+        def read():
+            books = db.list_books(conn)
+            if author is not None:
+                needle = author.lower()
+                books = [book for book in books if book["author"].lower() == needle]
+            page = books[offset : offset + limit]
+            for book in page:
+                book["available"] = book["copies"] - db.count_open_loans_for_book(
+                    conn, book["id"]
+                )
+            return page
+
+        return _retry_on_locked(conn, read)
 
     @app.get("/books/{book_id}")
-    def get_book(book_id: int):
-        book = db.get_book(conn, book_id)
-        if book is None:
-            raise _ApiError(404, "book not found")
-        book["available"] = book["copies"] - db.count_open_loans_for_book(conn, book_id)
-        return book
+    def get_book(book_id: int, conn=Depends(request_db)):
+        def read():
+            book = db.get_book(conn, book_id)
+            if book is None:
+                raise _ApiError(404, "book not found")
+            book["available"] = book["copies"] - db.count_open_loans_for_book(
+                conn, book_id
+            )
+            return book
+
+        return _retry_on_locked(conn, read)
 
     @app.patch("/books/{book_id}")
-    def update_book(book_id: int, payload: BookUpdate):
+    def update_book(book_id: int, payload: BookUpdate, conn=Depends(request_db)):
         declared = set(BookUpdate.model_fields)
         if not payload.model_fields_set & declared:
             raise _ApiError(422, "no fields to update")
-        book = db.get_book(conn, book_id)
-        if book is None:
-            raise _ApiError(404, "book not found")
-        new_title = payload.title if payload.title is not None else book["title"]
-        new_author = payload.author if payload.author is not None else book["author"]
-        new_isbn = (
-            payload.isbn if "isbn" in (payload.model_fields_set & declared) else book["isbn"]
-        )
-        if new_isbn is not None:
-            new_isbn = str(new_isbn).strip() or None
-        new_copies = payload.copies if payload.copies is not None else book["copies"]
-        open_loans = db.count_open_loans_for_book(conn, book_id)
-        if new_copies < open_loans:
-            raise _ApiError(409, "cannot lower copies below open loans")
-        try:
-            if str(new_title).strip() == "":
-                raise ValueError("title must not be blank")
-            if str(new_author).strip() == "":
-                raise ValueError("author must not be blank")
-            if new_isbn is not None:
-                row = conn.execute(
-                    "SELECT 1 FROM books WHERE isbn = ? AND id != ?",
-                    (new_isbn, book_id),
-                ).fetchone()
-                if row is not None:
-                    raise ValueError("isbn already exists")
-            conn.execute(
-                "UPDATE books SET title = ?, author = ?, isbn = ?, copies = ? WHERE id = ?",
-                (str(new_title).strip(), str(new_author).strip(), new_isbn, new_copies, book_id),
+
+        def update():
+            book = db.get_book(conn, book_id)
+            if book is None:
+                raise _ApiError(404, "book not found")
+            new_title = payload.title if payload.title is not None else book["title"]
+            new_author = (
+                payload.author if payload.author is not None else book["author"]
             )
+            new_isbn = (
+                payload.isbn
+                if "isbn" in (payload.model_fields_set & declared)
+                else book["isbn"]
+            )
+            if new_isbn is not None:
+                new_isbn = str(new_isbn).strip() or None
+            new_copies = (
+                payload.copies if payload.copies is not None else book["copies"]
+            )
+            open_loans = db.count_open_loans_for_book(conn, book_id)
+            if new_copies < open_loans:
+                raise _ApiError(409, "cannot lower copies below open loans")
+            try:
+                if str(new_title).strip() == "":
+                    raise ValueError("title must not be blank")
+                if str(new_author).strip() == "":
+                    raise ValueError("author must not be blank")
+                if new_isbn is not None:
+                    row = conn.execute(
+                        "SELECT 1 FROM books WHERE isbn = ? AND id != ?",
+                        (new_isbn, book_id),
+                    ).fetchone()
+                    if row is not None:
+                        raise ValueError("isbn already exists")
+                conn.execute(
+                    "UPDATE books SET title = ?, author = ?, isbn = ?, copies = ? "
+                    "WHERE id = ?",
+                    (
+                        str(new_title).strip(),
+                        str(new_author).strip(),
+                        new_isbn,
+                        new_copies,
+                        book_id,
+                    ),
+                )
+                conn.commit()
+                return db.get_book(conn, book_id)
+            except ValueError:
+                conn.rollback()
+                raise
+
+        try:
+            return _retry_on_locked(conn, update)
         except ValueError as exc:
-            conn.rollback()
             raise _value_error_to_api_error(exc)
-        conn.commit()
-        return db.get_book(conn, book_id)
 
     @app.delete("/books/{book_id}", status_code=204)
-    def delete_book(book_id: int):
-        book = db.get_book(conn, book_id)
-        if book is None:
-            raise _ApiError(404, "book not found")
-        if db.count_open_loans_for_book(conn, book_id) > 0:
-            raise _ApiError(409, "book has open loans")
-        conn.execute("DELETE FROM loans WHERE book_id = ?", (book_id,))
-        conn.execute("DELETE FROM books WHERE id = ?", (book_id,))
-        conn.commit()
-        return None
+    def delete_book(book_id: int, conn=Depends(request_db)):
+        def delete():
+            book = db.get_book(conn, book_id)
+            if book is None:
+                raise _ApiError(404, "book not found")
+            if db.count_open_loans_for_book(conn, book_id) > 0:
+                raise _ApiError(409, "book has open loans")
+            conn.execute("DELETE FROM loans WHERE book_id = ?", (book_id,))
+            conn.execute("DELETE FROM books WHERE id = ?", (book_id,))
+            conn.commit()
+            return None
+
+        return _retry_on_locked(conn, delete)
 
     @app.post("/members", status_code=201)
-    def create_member(payload: MemberCreate):
+    def create_member(payload: MemberCreate, conn=Depends(request_db)):
         try:
-            member_id = db.add_member(conn, payload.name, payload.email)
+            member_id = _retry_on_locked(
+                conn, lambda: db.add_member(conn, payload.name, payload.email)
+            )
         except ValueError as exc:
             raise _value_error_to_api_error(exc)
-        return db.get_member(conn, member_id)
+        return _retry_on_locked(conn, lambda: db.get_member(conn, member_id))
 
     @app.get("/members")
-    def list_members(q: Optional[str] = Query(None)):
-        members = db.list_members(conn)
-        if q is not None:
-            needle = q.lower()
-            members = [
-                member
-                for member in members
-                if needle in member["name"].lower() or needle in member["email"].lower()
-            ]
-        return members
+    def list_members(q: Optional[str] = Query(None), conn=Depends(request_db)):
+        def read():
+            members = db.list_members(conn)
+            if q is not None:
+                needle = q.lower()
+                members = [
+                    member
+                    for member in members
+                    if needle in member["name"].lower()
+                    or needle in member["email"].lower()
+                ]
+            return members
+
+        return _retry_on_locked(conn, read)
 
     @app.get("/members/{member_id}")
-    def get_member(member_id: int):
-        member = db.get_member(conn, member_id)
-        if member is None:
-            raise _ApiError(404, "member not found")
-        return member
+    def get_member(member_id: int, conn=Depends(request_db)):
+        def read():
+            member = db.get_member(conn, member_id)
+            if member is None:
+                raise _ApiError(404, "member not found")
+            return member
+
+        return _retry_on_locked(conn, read)
 
     @app.patch("/members/{member_id}")
-    def update_member(member_id: int, payload: MemberUpdate):
+    def update_member(
+        member_id: int, payload: MemberUpdate, conn=Depends(request_db)
+    ):
         declared = set(MemberUpdate.model_fields)
         if not payload.model_fields_set & declared:
             raise _ApiError(422, "no fields to update")
-        member = db.get_member(conn, member_id)
-        if member is None:
-            raise _ApiError(404, "member not found")
-        new_name = payload.name if payload.name is not None else member["name"]
-        new_email = payload.email if payload.email is not None else member["email"]
-        name = str(new_name).strip()
-        if not name:
-            raise _ApiError(422, "name must not be blank")
-        email = str(new_email).lower()
-        if email.count("@") != 1:
-            raise _ApiError(422, "email must contain exactly one '@'")
-        row = conn.execute(
-            "SELECT 1 FROM members WHERE email = ? AND id != ?", (email, member_id)
-        ).fetchone()
-        if row is not None:
-            raise _ApiError(409, "email already exists")
-        conn.execute(
-            "UPDATE members SET name = ?, email = ? WHERE id = ?",
-            (name, email, member_id),
-        )
-        conn.commit()
-        return db.get_member(conn, member_id)
+
+        def update():
+            member = db.get_member(conn, member_id)
+            if member is None:
+                raise _ApiError(404, "member not found")
+            new_name = payload.name if payload.name is not None else member["name"]
+            new_email = (
+                payload.email if payload.email is not None else member["email"]
+            )
+            name = str(new_name).strip()
+            if not name:
+                raise _ApiError(422, "name must not be blank")
+            email = str(new_email).lower()
+            if email.count("@") != 1:
+                raise _ApiError(422, "email must contain exactly one '@'")
+            row = conn.execute(
+                "SELECT 1 FROM members WHERE email = ? AND id != ?", (email, member_id)
+            ).fetchone()
+            if row is not None:
+                raise _ApiError(409, "email already exists")
+            conn.execute(
+                "UPDATE members SET name = ?, email = ? WHERE id = ?",
+                (name, email, member_id),
+            )
+            conn.commit()
+            return db.get_member(conn, member_id)
+
+        return _retry_on_locked(conn, update)
 
     @app.delete("/members/{member_id}", status_code=204)
-    def delete_member(member_id: int):
-        member = db.get_member(conn, member_id)
-        if member is None:
-            raise _ApiError(404, "member not found")
-        if db.count_open_loans_for_member(conn, member_id) > 0:
-            raise _ApiError(409, "member has open loans")
-        conn.execute("DELETE FROM loans WHERE member_id = ?", (member_id,))
-        conn.execute("DELETE FROM members WHERE id = ?", (member_id,))
-        conn.commit()
-        return None
+    def delete_member(member_id: int, conn=Depends(request_db)):
+        def delete():
+            member = db.get_member(conn, member_id)
+            if member is None:
+                raise _ApiError(404, "member not found")
+            if db.count_open_loans_for_member(conn, member_id) > 0:
+                raise _ApiError(409, "member has open loans")
+            conn.execute("DELETE FROM loans WHERE member_id = ?", (member_id,))
+            conn.execute("DELETE FROM members WHERE id = ?", (member_id,))
+            conn.commit()
+            return None
+
+        return _retry_on_locked(conn, delete)
 
     @app.post("/loans", status_code=201)
-    def create_loan(payload: LoanCreate):
-        with write_lock:
-            return _create_loan(payload)
+    def create_loan(payload: LoanCreate, conn=Depends(request_db)):
+        def borrow():
+            book = _require_book_or_404(conn, payload.book_id)
+            _require_member_or_404(conn, payload.member_id)
+            today = clock.today()
+            if db.count_open_loans_for_book(conn, payload.book_id) >= book["copies"]:
+                raise _ApiError(409, "no copies available")
+            if (
+                db.count_overdue_open_loans_for_member(
+                    conn, payload.member_id, today.isoformat()
+                )
+                > 0
+            ):
+                raise _ApiError(409, "member has overdue loans")
+            days = payload.days if payload.days is not None else 14
+            due_on = (today + timedelta(days=days)).isoformat()
+            loan_id = db.borrow_copy(
+                conn, payload.book_id, payload.member_id, today.isoformat(), due_on
+            )
+            if loan_id is None:
+                raise _ApiError(409, "no copies available")
+            return loan_id
 
-    def _create_loan(payload: LoanCreate):
-        book = db.get_book(conn, payload.book_id)
-        if book is None:
-            raise _ApiError(404, "book not found")
-        member = db.get_member(conn, payload.member_id)
-        if member is None:
-            raise _ApiError(404, "member not found")
-        if db.count_open_loans_for_book(conn, payload.book_id) >= book["copies"]:
-            raise _ApiError(409, "no copies available")
-        today = clock.today()
-        if (
-            db.count_overdue_open_loans_for_member(conn, payload.member_id, today.isoformat())
-            > 0
-        ):
-            raise _ApiError(409, "member has overdue loans")
-        loaned_on = today.isoformat()
-        days = payload.days if payload.days is not None else 14
-        due_on = (today + timedelta(days=days)).isoformat()
-        loan_id = db.borrow_copy(conn, payload.book_id, payload.member_id, loaned_on, due_on)
-        if loan_id is None:
-            raise _ApiError(409, "no copies available")
-        return db.get_loan(conn, loan_id)
+        loan_id = _retry_on_locked(conn, borrow)
+        return _retry_on_locked(conn, lambda: db.get_loan(conn, loan_id))
 
     @app.post("/loans/{loan_id}/return")
-    def return_loan(loan_id: int):
-        loan = db.get_loan(conn, loan_id)
-        if loan is None:
-            raise _ApiError(404, "loan not found")
-        if loan["returned_on"] is not None:
-            raise _ApiError(409, "loan already returned")
-        if not db.return_loan(conn, loan_id, clock.today().isoformat()):
-            raise _ApiError(409, "loan already returned")
-        return db.get_loan(conn, loan_id)
+    def return_loan(loan_id: int, conn=Depends(request_db)):
+        def do_return():
+            loan = db.get_loan(conn, loan_id)
+            if loan is None:
+                raise _ApiError(404, "loan not found")
+            if loan["returned_on"] is not None:
+                raise _ApiError(409, "loan already returned")
+            if not db.return_loan(conn, loan_id, clock.today().isoformat()):
+                raise _ApiError(409, "loan already returned")
+            return True
+
+        _retry_on_locked(conn, do_return)
+        return _retry_on_locked(conn, lambda: db.get_loan(conn, loan_id))
 
     @app.get("/loans")
     def list_loans(
         member_id: Optional[int] = Query(None),
         open: Optional[bool] = Query(None),
+        conn=Depends(request_db),
     ):
-        return db.list_loans(conn, member_id=member_id, open=open)
+        return _retry_on_locked(
+            conn, lambda: db.list_loans(conn, member_id=member_id, open=open)
+        )
 
     @app.get("/reports/overdue")
     def overdue_report(
         format: Optional[str] = Query(None),
         min_days: Optional[int] = Query(None, ge=1),
+        conn=Depends(request_db),
     ):
-        today = clock.today()
-        rows = db.list_overdue_open_loans(conn, today.isoformat())
-        entries = []
-        for row in rows:
-            days_overdue = (
-                today - date.fromisoformat(row["due_on"])
-            ).days
-            if min_days is not None and days_overdue < min_days:
-                continue
-            entries.append(
-                (
-                    row["loan_id"],
-                    row["book_id"],
-                    row["title"],
-                    row["member_id"],
-                    row["name"],
-                    row["email"],
-                    row["due_on"],
-                    days_overdue,
+        def read():
+            today = clock.today()
+            rows = db.list_overdue_open_loans(conn, today.isoformat())
+            entries = []
+            for row in rows:
+                days_overdue = (today - date.fromisoformat(row["due_on"])).days
+                if min_days is not None and days_overdue < min_days:
+                    continue
+                entries.append(
+                    (
+                        row["loan_id"],
+                        row["book_id"],
+                        row["title"],
+                        row["member_id"],
+                        row["name"],
+                        row["email"],
+                        row["due_on"],
+                        days_overdue,
+                    )
                 )
-            )
-        entries.sort(key=lambda entry: (-entry[7], entry[0]))
-        if format == "csv":
-            return Response(
-                content=_render_csv(entries),
-                media_type="text/csv",
-            )
-        return [
-            {
-                "loan_id": entry[0],
-                "book_id": entry[1],
-                "title": entry[2],
-                "member_id": entry[3],
-                "name": entry[4],
-                "email": entry[5],
-                "due_on": entry[6],
-                "days_overdue": entry[7],
-            }
-            for entry in entries
-        ]
+            entries.sort(key=lambda entry: (-entry[7], entry[0]))
+            if format == "csv":
+                return Response(
+                    content=_render_csv(entries),
+                    media_type="text/csv",
+                )
+            return [
+                {
+                    "loan_id": entry[0],
+                    "book_id": entry[1],
+                    "title": entry[2],
+                    "member_id": entry[3],
+                    "name": entry[4],
+                    "email": entry[5],
+                    "due_on": entry[6],
+                    "days_overdue": entry[7],
+                }
+                for entry in entries
+            ]
+
+        return _retry_on_locked(conn, read)
 
     return app
 
 
 def _render_csv(entries) -> str:
     header = ",".join(
-        _csv_field(name) for name in ("loan_id", "book_id", "title", "member_id", "name", "email", "due_on", "days_overdue")
+        _csv_field(name)
+        for name in (
+            "loan_id",
+            "book_id",
+            "title",
+            "member_id",
+            "name",
+            "email",
+            "due_on",
+            "days_overdue",
+        )
     )
     lines = [header]
     for entry in entries:
