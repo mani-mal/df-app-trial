@@ -1,5 +1,7 @@
 import datetime
+import sqlite3
 import threading
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -412,3 +414,71 @@ class TestPatchBookCopiesGuard:
         assert response.json()["title"] == "Dune Messiah"
         assert response.json()["copies"] == 5
         assert client.get(f"/books/{book['id']}").json()["available"] == 4
+
+
+class TestConcurrency:
+    def test_two_threads_writing_different_endpoints_keep_both_writes(self, client, monkeypatch):
+        monkeypatch.setattr(clock, "today", lambda: datetime.date(2026, 1, 10))
+        book = add_book(client, copies=3)
+        ada = add_member(client, name="Ada", email="ada@example.com")
+        barrier = threading.Barrier(2)
+        results = {}
+
+        def create_book():
+            barrier.wait()
+            results["book"] = client.post(
+                "/books", json={"title": "Hyperion", "author": "Dan Simmons"}
+            )
+
+        def create_loan():
+            barrier.wait()
+            results["loan"] = client.post(
+                "/loans", json={"book_id": book["id"], "member_id": ada["id"]}
+            )
+
+        threads = [
+            threading.Thread(target=create_book),
+            threading.Thread(target=create_loan),
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+        for thread in threads:
+            assert not thread.is_alive()
+        assert results["book"].status_code == 201
+        assert results["loan"].status_code == 201
+        titles = [b["title"] for b in client.get("/books").json()]
+        assert "Hyperion" in titles
+        assert client.get(f"/books/{book['id']}").json()["available"] == 2
+        assert len(client.get("/loans", params={"open": "true"}).json()) == 1
+
+    def test_borrow_while_write_lock_held_is_503(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(clock, "today", lambda: datetime.date(2026, 1, 10))
+        from reading_list.app import create_app
+
+        db_path = str(tmp_path / "library.db")
+        app = create_app(db_path)
+        with TestClient(app) as file_client:
+            book = add_book(file_client, copies=2)
+            ada = add_member(file_client, name="Ada", email="ada@example.com")
+            hold = sqlite3.connect(db_path)
+            try:
+                hold.execute("BEGIN IMMEDIATE")
+                hold.execute(
+                    "INSERT INTO books (title, author, copies) VALUES (?, ?, ?)",
+                    ("Blocking", "Writer", 1),
+                )
+                time.sleep(0.05)
+                response = file_client.post(
+                    "/loans", json={"book_id": book["id"], "member_id": ada["id"]}
+                )
+                assert response.status_code == 503
+                assert response.json() == {"detail": "the database is busy, try again"}
+            finally:
+                hold.rollback()
+                hold.close()
+            response = file_client.post(
+                "/loans", json={"book_id": book["id"], "member_id": ada["id"]}
+            )
+            assert response.status_code == 201

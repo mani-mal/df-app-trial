@@ -24,8 +24,10 @@ CREATE TABLE IF NOT EXISTS loans (
 """
 
 
-def connect(path: str, check_same_thread: bool = True) -> sqlite3.Connection:
-    conn = sqlite3.connect(path, check_same_thread=check_same_thread)
+def connect(path: str, check_same_thread: bool = True, uri: bool = False) -> sqlite3.Connection:
+    conn = sqlite3.connect(
+        path, check_same_thread=check_same_thread, uri=uri
+    )
     conn.execute("PRAGMA foreign_keys = ON")
     conn.row_factory = sqlite3.Row
     conn.executescript(_SCHEMA)
