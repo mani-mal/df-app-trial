@@ -327,6 +327,43 @@ class TestPatchBook:
         assert client.get(f"/books/{second['id']}").json()["isbn"] is None
         assert len(client.get("/books").json()) == 2
 
+    def test_blank_isbn_patch_is_normalized_to_null(self, client):
+        book = add_book(client, isbn="9780441172719")
+        response = client.patch(f"/books/{book['id']}", json={"isbn": "   "})
+        assert response.status_code == 200
+        assert response.json()["isbn"] is None
+        assert client.get(f"/books/{book['id']}").json()["isbn"] is None
+
+    def test_blank_isbn_patch_does_not_conflict_with_other_blank_isbn(self, client):
+        add_book(client, title="First", author="A", isbn="9780441172719")
+        second = add_book(client, title="Second", author="B")
+        third = add_book(client, title="Third", author="C", isbn="978111222333")
+        assert client.patch(f"/books/{second['id']}", json={"isbn": "   "}).status_code == 200
+        response = client.patch(f"/books/{third['id']}", json={"isbn": "   "})
+        assert response.status_code == 200
+        assert response.json()["isbn"] is None
+        assert client.get(f"/books/{second['id']}").json()["isbn"] is None
+        assert client.get(f"/books/{third['id']}").json()["isbn"] is None
+
+    def test_failed_blank_isbn_patch_keeps_original_isbn(self, client):
+        add_book(client, title="First", author="A", isbn="9780441172719")
+        second = add_book(client, title="Second", author="B")
+        third = add_book(client, title="Third", author="C", isbn="978111222333")
+        assert client.patch(f"/books/{second['id']}", json={"isbn": "   "}).status_code == 200
+        response = client.patch(f"/books/{third['id']}", json={"title": "   "})
+        assert response.status_code == 422
+        assert response.json() == {"detail": "title must not be blank"}
+        assert client.get(f"/books/{third['id']}").json() == {
+            "id": third["id"],
+            "title": "Third",
+            "author": "C",
+            "isbn": "978111222333",
+            "copies": 1,
+            "available": 1,
+        }
+        assert client.get(f"/books/{second['id']}").json()["isbn"] is None
+        assert len(client.get("/books").json()) == 3
+
     def test_blank_title_is_422_with_message(self, client):
         book = add_book(client)
         response = client.patch(f"/books/{book['id']}", json={"title": "   "})

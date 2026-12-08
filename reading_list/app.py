@@ -146,22 +146,27 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
         new_isbn = (
             payload.isbn if "isbn" in (payload.model_fields_set & declared) else book["isbn"]
         )
+        if new_isbn is not None:
+            new_isbn = str(new_isbn).strip() or None
         new_copies = payload.copies if payload.copies is not None else book["copies"]
         open_loans = db.count_open_loans_for_book(conn, book_id)
         if new_copies < open_loans:
             raise _ApiError(409, "cannot lower copies below open loans")
         try:
-            # Mask this book's own isbn so the duplicate check in db.add_book
-            # does not flag the book itself, then validate via a scratch row.
-            if book["isbn"] is not None:
-                conn.execute("UPDATE books SET isbn = NULL WHERE id = ?", (book_id,))
-            scratch_id = db.add_book(
-                conn, new_title, new_author, isbn=new_isbn, copies=new_copies
-            )
-            conn.execute("DELETE FROM books WHERE id = ?", (scratch_id,))
+            if str(new_title).strip() == "":
+                raise ValueError("title must not be blank")
+            if str(new_author).strip() == "":
+                raise ValueError("author must not be blank")
+            if new_isbn is not None:
+                row = conn.execute(
+                    "SELECT 1 FROM books WHERE isbn = ? AND id != ?",
+                    (new_isbn, book_id),
+                ).fetchone()
+                if row is not None:
+                    raise ValueError("isbn already exists")
             conn.execute(
                 "UPDATE books SET title = ?, author = ?, isbn = ?, copies = ? WHERE id = ?",
-                (new_title, new_author, new_isbn, new_copies, book_id),
+                (str(new_title).strip(), str(new_author).strip(), new_isbn, new_copies, book_id),
             )
         except ValueError as exc:
             conn.rollback()
