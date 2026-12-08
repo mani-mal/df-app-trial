@@ -58,6 +58,12 @@ class LoanCreate(BaseModel):
     days: Optional[int] = Field(default=None, ge=1, le=60, strict=True)
 
 
+class RenewLoan(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    days: Optional[int] = Field(default=None, ge=1, le=30, strict=True)
+
+
 class _ApiError(Exception):
     def __init__(self, status_code: int, message: str):
         super().__init__(status_code, message)
@@ -154,6 +160,17 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
         message = str(exc)
         status = 409 if "already exists" in message else 422
         return _ApiError(status, message)
+
+    def _loan_view(loan):
+        return {
+            "id": loan["id"],
+            "book_id": loan["book_id"],
+            "member_id": loan["member_id"],
+            "loaned_on": loan["loaned_on"],
+            "due_on": loan["due_on"],
+            "returned_on": loan["returned_on"],
+            "renewals": loan["renewals"],
+        }
 
     def _require_book_or_404(conn, book_id):
         book = db.get_book(conn, book_id)
@@ -413,7 +430,9 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
             return loan_id
 
         loan_id = _retry_on_locked(conn, borrow)
-        return _retry_on_locked(conn, lambda: db.get_loan(conn, loan_id))
+        return _retry_on_locked(
+            conn, lambda: _loan_view(db.get_loan(conn, loan_id))
+        )
 
     @app.post("/loans/{loan_id}/return")
     def return_loan(loan_id: int, conn=Depends(request_db)):
@@ -428,7 +447,36 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
             return True
 
         _retry_on_locked(conn, do_return)
-        return _retry_on_locked(conn, lambda: db.get_loan(conn, loan_id))
+        return _retry_on_locked(conn, lambda: _loan_view(db.get_loan(conn, loan_id)))
+
+    @app.post("/loans/{loan_id}/renew")
+    def renew_loan(
+        loan_id: int,
+        payload: Optional[RenewLoan] = None,
+        conn=Depends(request_db),
+    ):
+        def do_renew():
+            loan = db.get_loan(conn, loan_id)
+            if loan is None:
+                raise _ApiError(404, "loan not found")
+            if loan["returned_on"] is not None:
+                raise _ApiError(409, "loan already returned")
+            if loan["renewals"] >= 2:
+                raise _ApiError(409, "loan renewed too many times")
+            if loan["due_on"] < clock.today().isoformat():
+                raise _ApiError(409, "loan is overdue; return it instead")
+            days = payload.days if payload is not None and payload.days is not None else 14
+            new_due_on = (
+                date.fromisoformat(loan["due_on"]) + timedelta(days=days)
+            ).isoformat()
+            if not db.renew_loan(conn, loan_id, new_due_on):
+                if loan["renewals"] >= 2:
+                    raise _ApiError(409, "loan renewed too many times")
+                raise _ApiError(409, "loan already returned")
+            return True
+
+        _retry_on_locked(conn, do_renew)
+        return _retry_on_locked(conn, lambda: _loan_view(db.get_loan(conn, loan_id)))
 
     @app.get("/loans")
     def list_loans(
@@ -437,7 +485,24 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
         conn=Depends(request_db),
     ):
         return _retry_on_locked(
-            conn, lambda: db.list_loans(conn, member_id=member_id, open=open)
+            conn,
+            lambda: [
+                _loan_view(loan)
+                for loan in db.list_loans(conn, member_id=member_id, open=open)
+            ],
+        )
+
+    @app.get("/members/{member_id}/loans")
+    def member_loans(
+        member_id: int,
+        status: str = Query("all"),
+        conn=Depends(request_db),
+    ):
+        _require_member_or_404(conn, member_id)
+        if status not in ("open", "returned", "all"):
+            raise _ApiError(422, "status must be open, returned or all")
+        return _retry_on_locked(
+            conn, lambda: db.list_loans_for_member(conn, member_id, status)
         )
 
     @app.get("/reports/overdue")

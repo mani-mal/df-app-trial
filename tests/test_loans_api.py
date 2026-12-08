@@ -54,6 +54,7 @@ class TestCreateLoan:
             "loaned_on": "2026-01-10",
             "due_on": "2026-01-24",
             "returned_on": None,
+            "renewals": 0,
         }
 
     def test_default_days_is_fourteen(self, client, monkeypatch):
@@ -219,6 +220,7 @@ class TestReturnLoan:
             "loaned_on": loan["loaned_on"],
             "due_on": loan["due_on"],
             "returned_on": "2026-03-05",
+            "renewals": 0,
         }
 
     def test_unknown_loan_is_404(self, client, monkeypatch):

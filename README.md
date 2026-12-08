@@ -210,7 +210,7 @@ curl -s -X POST http://127.0.0.1:8000/loans \
 ```
 
 ```json
-{"id": 1, "book_id": 1, "member_id": 1, "loaned_on": "2026-01-10", "due_on": "2026-01-24", "returned_on": null}
+{"id": 1, "book_id": 1, "member_id": 1, "loaned_on": "2026-01-10", "due_on": "2026-01-24", "returned_on": null, "renewals": 0}
 ```
 
 (`HTTP/1.1 201 Created`)
@@ -224,7 +224,25 @@ curl -s -X POST http://127.0.0.1:8000/loans/1/return
 ```
 
 ```json
-{"id": 1, "book_id": 1, "member_id": 1, "loaned_on": "2026-01-10", "due_on": "2026-01-24", "returned_on": "2026-01-20"}
+{"id": 1, "book_id": 1, "member_id": 1, "loaned_on": "2026-01-10", "due_on": "2026-01-24", "returned_on": "2026-01-20", "renewals": 0}
+```
+
+### `POST /loans/{loan_id}/renew`
+
+Extend the due date by `days` (1–30, optional, defaults to 14), counted from the
+current `due_on`. A loan can be renewed at most twice. `404` for an unknown loan,
+`409` with `"loan already returned"`, `409` with `"loan renewed too many times"`
+after 2 renewals, `409` with `"loan is overdue; return it instead"` when the loan
+is past its due date, and `422` for a `days` outside 1–30.
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/loans/1/renew \
+  -H 'Content-Type: application/json' \
+  -d '{"days": 7}'
+```
+
+```json
+{"id": 1, "book_id": 1, "member_id": 1, "loaned_on": "2026-01-10", "due_on": "2026-01-31", "returned_on": null, "renewals": 1}
 ```
 
 ### `GET /loans`
@@ -237,7 +255,21 @@ curl -s 'http://127.0.0.1:8000/loans?member_id=1&open=true'
 ```
 
 ```json
-[{"id": 1, "book_id": 1, "member_id": 1, "loaned_on": "2026-01-10", "due_on": "2026-01-24", "returned_on": null}]
+[{"id": 1, "book_id": 1, "member_id": 1, "loaned_on": "2026-01-10", "due_on": "2026-01-24", "returned_on": null, "renewals": 0}]
+```
+
+### `GET /members/{member_id}/loans`
+
+A member's loan history, newest `loaned_on` first, then id descending. Query param:
+`status` (`open`, `returned` or `all`, default `all`). `404` for an unknown member,
+`422` for another status.
+
+```bash
+curl -s 'http://127.0.0.1:8000/members/1/loans?status=all'
+```
+
+```json
+[{"id": 1, "book_id": 1, "title": "Dune", "loaned_on": "2026-01-10", "due_on": "2026-01-24", "returned_on": null, "renewals": 0}]
 ```
 
 ### `GET /reports/overdue`

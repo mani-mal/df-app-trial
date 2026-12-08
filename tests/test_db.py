@@ -65,6 +65,44 @@ class TestConnect:
         assert "LOANED_ON TEXT NOT NULL" in loans_sql
         assert "DUE_ON TEXT NOT NULL" in loans_sql
 
+    def test_connect_migrates_old_loans_table_and_keeps_loans(self, tmp_path):
+        path = str(tmp_path / "library.db")
+        raw = sqlite3.connect(path)
+        try:
+            raw.execute(
+                "CREATE TABLE loans ("
+                " id INTEGER PRIMARY KEY,"
+                " book_id INTEGER NOT NULL REFERENCES books(id),"
+                " member_id INTEGER NOT NULL REFERENCES members(id),"
+                " loaned_on TEXT NOT NULL,"
+                " due_on TEXT NOT NULL,"
+                " returned_on TEXT)"
+            )
+            raw.execute(
+                "INSERT INTO loans (book_id, member_id, loaned_on, due_on, returned_on) "
+                "VALUES (1, 1, '2026-01-01', '2026-01-15', NULL)"
+            )
+            raw.execute(
+                "INSERT INTO loans (book_id, member_id, loaned_on, due_on, returned_on) "
+                "VALUES (1, 1, '2026-01-02', '2026-01-16', '2026-01-10')"
+            )
+            raw.commit()
+        finally:
+            raw.close()
+
+        conn = db.connect(path)
+        try:
+            loans = conn.execute(
+                "SELECT * FROM loans ORDER BY id"
+            ).fetchall()
+            assert len(loans) == 2
+            assert loans[0]["renewals"] == 0
+            assert loans[1]["renewals"] == 0
+            assert loans[0]["returned_on"] is None
+            assert loans[1]["returned_on"] == "2026-01-10"
+        finally:
+            conn.close()
+
     def test_connect_twice_on_same_database_does_not_error(self, tmp_path):
         path = str(tmp_path / "library.db")
         first = db.connect(path)
