@@ -19,7 +19,8 @@ CREATE TABLE IF NOT EXISTS loans (
     member_id INTEGER NOT NULL REFERENCES members(id),
     loaned_on TEXT NOT NULL,
     due_on TEXT NOT NULL,
-    returned_on TEXT
+    returned_on TEXT,
+    renewals INTEGER NOT NULL DEFAULT 0
 );
 """
 
@@ -31,6 +32,9 @@ def connect(path: str, check_same_thread: bool = True, uri: bool = False) -> sql
     conn.execute("PRAGMA foreign_keys = ON")
     conn.row_factory = sqlite3.Row
     conn.executescript(_SCHEMA)
+    loan_columns = {row[1] for row in conn.execute("PRAGMA table_info(loans)")}
+    if "renewals" not in loan_columns:
+        conn.execute("ALTER TABLE loans ADD COLUMN renewals INTEGER NOT NULL DEFAULT 0")
     conn.commit()
     return conn
 
@@ -197,3 +201,30 @@ def return_loan(conn, loan_id, returned_on):
     )
     conn.commit()
     return cur.rowcount > 0
+
+
+def renew_loan(conn, loan_id, new_due_on):
+    cur = conn.execute(
+        "UPDATE loans SET due_on = ?, renewals = renewals + 1 "
+        "WHERE id = ? AND returned_on IS NULL AND renewals < 2",
+        (new_due_on, loan_id),
+    )
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def list_loans_for_member(conn, member_id, status="all"):
+    query = (
+        "SELECT loans.id, loans.book_id, books.title, loans.loaned_on, loans.due_on, "
+        "loans.returned_on, loans.renewals "
+        "FROM loans JOIN books ON books.id = loans.book_id "
+        "WHERE loans.member_id = ?"
+    )
+    params = [member_id]
+    if status == "open":
+        query += " AND loans.returned_on IS NULL"
+    elif status == "returned":
+        query += " AND loans.returned_on IS NOT NULL"
+    query += " ORDER BY loans.loaned_on DESC, loans.id DESC"
+    rows = conn.execute(query, params).fetchall()
+    return [dict(row) for row in rows]

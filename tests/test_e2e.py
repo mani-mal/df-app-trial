@@ -50,6 +50,7 @@ def test_whole_flow(client, monkeypatch):
         "loaned_on": "2026-01-10",
         "due_on": "2026-01-15",
         "returned_on": None,
+        "renewals": 0,
     }
 
     books = client.get("/books").json()
