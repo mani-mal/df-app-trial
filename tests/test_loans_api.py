@@ -1,4 +1,5 @@
 import datetime
+import threading
 
 import pytest
 from fastapi.testclient import TestClient
@@ -137,6 +138,35 @@ class TestCreateLoan:
         response = create_loan(client, book["id"], extra["id"])
         assert response.status_code == 409
         assert response.json() == {"detail": "no copies available"}
+
+    def test_concurrent_borrows_of_last_copy_give_one_201_and_one_409(self, client, monkeypatch):
+        monkeypatch.setattr(clock, "today", lambda: datetime.date(2026, 1, 10))
+        book = add_book(client, copies=1)
+        first = add_member(client, name="First", email="first@example.com")
+        second = add_member(client, name="Second", email="second@example.com")
+        barrier = threading.Barrier(2)
+        results = {}
+
+        def borrow(key, member_id):
+            barrier.wait()
+            response = client.post(
+                "/loans", json={"book_id": book["id"], "member_id": member_id}
+            )
+            results[key] = response.status_code
+
+        threads = [
+            threading.Thread(target=borrow, args=(key, member["id"]))
+            for key, member in (("first", first), ("second", second))
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+        for thread in threads:
+            assert not thread.is_alive()
+        assert sorted(results.values()) == [201, 409]
+        assert client.get(f"/books/{book['id']}").json()["available"] == 0
+        assert len(client.get("/loans", params={"open": "true"}).json()) == 1
 
     def test_member_with_overdue_open_loan_cannot_borrow(self, client, monkeypatch):
         book = add_book(client, copies=2)

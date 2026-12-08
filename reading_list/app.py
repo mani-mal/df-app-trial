@@ -1,6 +1,7 @@
 from contextlib import asynccontextmanager
 from datetime import date, timedelta
 from pathlib import Path
+from threading import Lock
 from typing import Optional
 
 from fastapi import FastAPI, Query
@@ -62,6 +63,7 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
     from reading_list import db
 
     conn = db.connect(db_path, check_same_thread=False)
+    write_lock = Lock()
 
     @asynccontextmanager
     async def lifespan(app):
@@ -255,6 +257,10 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
 
     @app.post("/loans", status_code=201)
     def create_loan(payload: LoanCreate):
+        with write_lock:
+            return _create_loan(payload)
+
+    def _create_loan(payload: LoanCreate):
         book = db.get_book(conn, payload.book_id)
         if book is None:
             raise _ApiError(404, "book not found")
@@ -272,7 +278,9 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
         loaned_on = today.isoformat()
         days = payload.days if payload.days is not None else 14
         due_on = (today + timedelta(days=days)).isoformat()
-        loan_id = db.add_loan(conn, payload.book_id, payload.member_id, loaned_on, due_on)
+        loan_id = db.borrow_copy(conn, payload.book_id, payload.member_id, loaned_on, due_on)
+        if loan_id is None:
+            raise _ApiError(409, "no copies available")
         return db.get_loan(conn, loan_id)
 
     @app.post("/loans/{loan_id}/return")

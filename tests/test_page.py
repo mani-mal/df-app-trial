@@ -27,3 +27,10 @@ def test_index_contains_section_ids(client):
 def test_index_does_not_use_inner_html(client):
     response = client.get("/")
     assert "innerHTML" not in response.text
+
+
+def test_overdue_rendering_reads_entry_fields(client):
+    body = client.get("/").text
+    for field in ("entry.title", "entry.name", "entry.email", "entry.due_on"):
+        assert field in body
+    assert '["title", "name", "email", "due_on"' not in body
