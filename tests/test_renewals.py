@@ -1,4 +1,5 @@
 import datetime
+import threading
 
 import pytest
 from fastapi.testclient import TestClient
@@ -142,6 +143,92 @@ class TestRenewLoan:
         response = client.post(f"/loans/{loan['id']}/renew", json={"days": 7})
         assert response.status_code == 200
         assert response.json()["due_on"] == "2026-01-22"
+
+    def test_empty_json_body_renews_with_default_fourteen_days(self, client, monkeypatch):
+        monkeypatch.setattr(clock, "today", lambda: datetime.date(2026, 1, 10))
+        book = add_book(client)
+        member = add_member(client)
+        loan = create_loan(client, book["id"], member["id"])
+        response = client.post(
+            f"/loans/{loan['id']}/renew",
+            content=b"",
+            headers={"Content-Type": "application/json"},
+        )
+        assert response.status_code == 200
+        assert response.json()["due_on"] == "2026-02-07"
+        assert response.json()["renewals"] == 1
+
+
+class TestConcurrentRenewals:
+    @pytest.fixture()
+    def file_client(self, tmp_path):
+        from reading_list.app import create_app
+
+        app = create_app(str(tmp_path / "library.db"))
+        with TestClient(app) as test_client:
+            yield test_client
+
+    def test_two_threads_renewing_by_seven_days_stack(self, file_client, monkeypatch):
+        monkeypatch.setattr(clock, "today", lambda: datetime.date(2026, 1, 10))
+        book = add_book(file_client, copies=2)
+        member = add_member(file_client)
+        loan = create_loan(file_client, book["id"], member["id"])
+        barrier = threading.Barrier(2)
+        results = {}
+
+        def renew(key):
+            barrier.wait()
+            response = file_client.post(
+                f"/loans/{loan['id']}/renew", json={"days": 7}
+            )
+            results[key] = response.status_code
+
+        threads = [threading.Thread(target=renew, args=(key,)) for key in ("a", "b")]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+        for thread in threads:
+            assert not thread.is_alive()
+        assert sorted(results.values()) == [200, 200]
+        stored = file_client.get("/loans").json()[0]
+        assert stored["due_on"] == (
+            datetime.date.fromisoformat(loan["due_on"]) + datetime.timedelta(days=14)
+        ).isoformat()
+        assert stored["renewals"] == 2
+
+    def test_three_threads_renewing_give_two_200_and_one_409(
+        self, file_client, monkeypatch
+    ):
+        monkeypatch.setattr(clock, "today", lambda: datetime.date(2026, 1, 10))
+        book = add_book(file_client, copies=3)
+        member = add_member(file_client)
+        loan = create_loan(file_client, book["id"], member["id"])
+        barrier = threading.Barrier(3)
+        results = {}
+
+        def renew(key):
+            barrier.wait()
+            response = file_client.post(
+                f"/loans/{loan['id']}/renew", json={"days": 7}
+            )
+            results[key] = response.status_code
+
+        threads = [
+            threading.Thread(target=renew, args=(key,)) for key in ("a", "b", "c")
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+        for thread in threads:
+            assert not thread.is_alive()
+        assert sorted(results.values()) == [200, 200, 409]
+        loan_after = file_client.get("/loans").json()[0]
+        assert loan_after["renewals"] == 2
+        assert loan_after["due_on"] == (
+            datetime.date.fromisoformat(loan["due_on"]) + datetime.timedelta(days=14)
+        ).isoformat()
 
 
 class TestMemberLoanHistory:
