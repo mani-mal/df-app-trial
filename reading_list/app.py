@@ -449,6 +449,17 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
         _retry_on_locked(conn, do_return)
         return _retry_on_locked(conn, lambda: _loan_view(db.get_loan(conn, loan_id)))
 
+    def _current_loan_error(conn, loan):
+        if loan is None:
+            return _ApiError(404, "loan not found")
+        if loan["returned_on"] is not None:
+            return _ApiError(409, "loan already returned")
+        if loan["renewals"] >= 2:
+            return _ApiError(409, "loan renewed too many times")
+        if loan["due_on"] < clock.today().isoformat():
+            return _ApiError(409, "loan is overdue; return it instead")
+        return None
+
     @app.post("/loans/{loan_id}/renew")
     def renew_loan(
         loan_id: int,
@@ -456,23 +467,12 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
         conn=Depends(request_db),
     ):
         def do_renew():
-            loan = db.get_loan(conn, loan_id)
-            if loan is None:
-                raise _ApiError(404, "loan not found")
-            if loan["returned_on"] is not None:
-                raise _ApiError(409, "loan already returned")
-            if loan["renewals"] >= 2:
-                raise _ApiError(409, "loan renewed too many times")
-            if loan["due_on"] < clock.today().isoformat():
-                raise _ApiError(409, "loan is overdue; return it instead")
+            error = _current_loan_error(conn, db.get_loan(conn, loan_id))
+            if error is not None:
+                raise error
             days = payload.days if payload is not None and payload.days is not None else 14
-            new_due_on = (
-                date.fromisoformat(loan["due_on"]) + timedelta(days=days)
-            ).isoformat()
-            if not db.renew_loan(conn, loan_id, new_due_on):
-                if loan["renewals"] >= 2:
-                    raise _ApiError(409, "loan renewed too many times")
-                raise _ApiError(409, "loan already returned")
+            if not db.renew_loan(conn, loan_id, days, clock.today().isoformat()):
+                raise _current_loan_error(conn, db.get_loan(conn, loan_id))
             return True
 
         _retry_on_locked(conn, do_renew)

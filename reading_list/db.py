@@ -203,11 +203,12 @@ def return_loan(conn, loan_id, returned_on):
     return cur.rowcount > 0
 
 
-def renew_loan(conn, loan_id, new_due_on):
+def renew_loan(conn, loan_id, days, today_iso):
     cur = conn.execute(
-        "UPDATE loans SET due_on = ?, renewals = renewals + 1 "
-        "WHERE id = ? AND returned_on IS NULL AND renewals < 2",
-        (new_due_on, loan_id),
+        "UPDATE loans SET due_on = date(due_on, '+' || ? || ' days'), "
+        "renewals = renewals + 1 "
+        "WHERE id = ? AND returned_on IS NULL AND renewals < 2 AND due_on >= ?",
+        (str(days), loan_id, today_iso),
     )
     conn.commit()
     return cur.rowcount > 0
