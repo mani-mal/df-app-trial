@@ -166,7 +166,7 @@
           var built = buildTable(["Book", "Member", "Email", "Due on", "Days overdue"]);
           entries.forEach(function (entry) {
             var row = document.createElement("tr");
-            ["title", "name", "email", "due_on", String(entry.days_overdue)].forEach(function (value) {
+            [entry.title, entry.name, entry.email, entry.due_on, String(entry.days_overdue)].forEach(function (value) {
               var cell = document.createElement("td");
               cell.textContent = value;
               row.appendChild(cell);

@@ -108,6 +108,24 @@ def add_loan(conn, book_id, member_id, loaned_on, due_on):
     return cur.lastrowid
 
 
+def borrow_copy(conn, book_id, member_id, loaned_on, due_on):
+    conn.rollback()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        cur = conn.execute(
+            "INSERT INTO loans (book_id, member_id, loaned_on, due_on) "
+            "SELECT ?, ?, ?, ? FROM books "
+            "WHERE id = ? AND (SELECT COUNT(*) FROM loans "
+            "WHERE book_id = ? AND returned_on IS NULL) < copies",
+            (book_id, member_id, loaned_on, due_on, book_id, book_id),
+        )
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    return cur.lastrowid if cur.rowcount > 0 else None
+
+
 def get_loan(conn, loan_id):
     row = conn.execute("SELECT * FROM loans WHERE id = ?", (loan_id,)).fetchone()
     return dict(row) if row is not None else None

@@ -1,8 +1,263 @@
 # Team reading list
 
 A small web application for a team's shared bookshelf: books, members, loans and an overdue
-report, with a JSON API and one HTML page. It is built entirely by DevFoundry agents, one
-reviewed task at a time, as an end-to-end trial of DevFoundry (see `SPEC.md` once it exists).
+report, with a JSON API and one HTML page at `/` (book list with author search, a borrow form
+and the overdue table). Data is stored in SQLite (`reading_list.db` by default). It is built
+entirely by DevFoundry agents, one reviewed task at a time, as an end-to-end trial of
+DevFoundry (see `SPEC.md` once it exists).
 
-Run the checks with `bash check.sh`: it installs `requirements.txt` into a fresh virtual
-environment and runs the tests.
+## Install
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+```
+
+## Run
+
+```bash
+.venv/bin/python -m reading_list
+```
+
+This starts the app with uvicorn on `http://127.0.0.1:8000` (the HTML page is at `/`, the
+JSON API below lives on the same port). The database file is taken from the
+`READING_LIST_DB` environment variable (default `reading_list.db`):
+
+```bash
+READING_LIST_DB=/tmp/my-library.db .venv/bin/python -m reading_list
+```
+
+## Test
+
+```bash
+bash check.sh
+```
+
+It installs `requirements.txt` into a fresh virtual environment and runs the test suite
+with pytest.
+
+## API
+
+All request bodies are JSON. `204` responses have no body.
+
+### `GET /`
+
+Serves the HTML page.
+
+```bash
+curl -s http://127.0.0.1:8000/
+```
+
+```
+HTTP/1.1 200 OK
+content-type: text/html; charset=utf-8
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Team reading list</title>
+    ...
+```
+
+### `POST /books`
+
+Create a book. `title` and `author` are required; `isbn` is optional and unique; `copies`
+defaults to 1. Duplicate ISBNs get `409`, invalid input gets `422`.
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/books \
+  -H 'Content-Type: application/json' \
+  -d '{"title": "Dune", "author": "Frank Herbert", "copies": 2}'
+```
+
+```json
+{"id": 1, "title": "Dune", "author": "Frank Herbert", "isbn": null, "copies": 2}
+```
+
+(`HTTP/1.1 201 Created`)
+
+### `GET /books`
+
+List books ordered by title, each with an `available` count. Query params: `author`
+(exact match, case-insensitive), `limit` (default 50, max 100), `offset`.
+
+```bash
+curl -s 'http://127.0.0.1:8000/books?author=herbert'
+```
+
+```json
+[{"id": 1, "title": "Dune", "author": "Frank Herbert", "isbn": null, "copies": 2, "available": 2}]
+```
+
+### `GET /books/{book_id}`
+
+```bash
+curl -s http://127.0.0.1:8000/books/1
+```
+
+```json
+{"id": 1, "title": "Dune", "author": "Frank Herbert", "isbn": null, "copies": 2, "available": 2}
+```
+
+Unknown id: `404`.
+
+### `PATCH /books/{book_id}`
+
+Update any of `title`, `author`, `isbn`, `copies`. `422` with no fields, `409` for a
+duplicate ISBN or lowering `copies` below the number of open loans.
+
+```bash
+curl -s -X PATCH http://127.0.0.1:8000/books/1 \
+  -H 'Content-Type: application/json' \
+  -d '{"copies": 3}'
+```
+
+```json
+{"id": 1, "title": "Dune", "author": "Frank Herbert", "isbn": null, "copies": 3, "available": 3}
+```
+
+### `DELETE /books/{book_id}`
+
+`409` while the book has open loans, then `204`.
+
+```bash
+curl -s -o /dev/null -w '%{http_code}' -X DELETE http://127.0.0.1:8000/books/1
+```
+
+```
+204
+```
+
+### `POST /members`
+
+Create a member. Email addresses are lowercased and must contain exactly one `@`;
+duplicates get `409`.
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/members \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "Ada Lovelace", "email": "ada@example.com"}'
+```
+
+```json
+{"id": 1, "name": "Ada Lovelace", "email": "ada@example.com"}
+```
+
+(`HTTP/1.1 201 Created`)
+
+### `GET /members`
+
+List members; `?q=` filters by substring of name or email.
+
+```bash
+curl -s 'http://127.0.0.1:8000/members?q=ada'
+```
+
+```json
+[{"id": 1, "name": "Ada Lovelace", "email": "ada@example.com"}]
+```
+
+### `GET /members/{member_id}`
+
+```bash
+curl -s http://127.0.0.1:8000/members/1
+```
+
+```json
+{"id": 1, "name": "Ada Lovelace", "email": "ada@example.com"}
+```
+
+Unknown id: `404`.
+
+### `PATCH /members/{member_id}`
+
+Update `name` and/or `email`.
+
+```bash
+curl -s -X PATCH http://127.0.0.1:8000/members/1 \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "Ada"}'
+```
+
+```json
+{"id": 1, "name": "Ada", "email": "ada@example.com"}
+```
+
+### `DELETE /members/{member_id}`
+
+`409` while the member has open loans, then `204`.
+
+```bash
+curl -s -o /dev/null -w '%{http_code}' -X DELETE http://127.0.0.1:8000/members/1
+```
+
+```
+204
+```
+
+### `POST /loans`
+
+Borrow a copy. `days` (1–60) defaults to 14. `404` for an unknown book or member, `409`
+with `"no copies available"` when every copy is out (checked and inserted atomically, so
+concurrent borrows cannot lend more copies than exist), `409` with `"member has overdue
+loans"` when the member is already overdue.
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/loans \
+  -H 'Content-Type: application/json' \
+  -d '{"book_id": 1, "member_id": 1, "days": 14}'
+```
+
+```json
+{"id": 1, "book_id": 1, "member_id": 1, "loaned_on": "2026-01-10", "due_on": "2026-01-24", "returned_on": null}
+```
+
+(`HTTP/1.1 201 Created`)
+
+### `POST /loans/{loan_id}/return`
+
+`404` for an unknown loan, `409` if it is already returned.
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/loans/1/return
+```
+
+```json
+{"id": 1, "book_id": 1, "member_id": 1, "loaned_on": "2026-01-10", "due_on": "2026-01-24", "returned_on": "2026-01-20"}
+```
+
+### `GET /loans`
+
+List loans ordered by `loaned_on`, then id. Query params: `member_id`, `open` (`true` /
+`false`).
+
+```bash
+curl -s 'http://127.0.0.1:8000/loans?member_id=1&open=true'
+```
+
+```json
+[{"id": 1, "book_id": 1, "member_id": 1, "loaned_on": "2026-01-10", "due_on": "2026-01-24", "returned_on": null}]
+```
+
+### `GET /reports/overdue`
+
+Open loans whose due date is before today, most overdue first. Query params: `min_days`
+(1+), `format=csv` for `text/csv` output.
+
+```bash
+curl -s http://127.0.0.1:8000/reports/overdue
+```
+
+```json
+[{"loan_id": 1, "book_id": 1, "title": "Dune", "member_id": 1, "name": "Ada", "email": "ada@example.com", "due_on": "2026-01-24", "days_overdue": 3}]
+```
+
+```bash
+curl -s 'http://127.0.0.1:8000/reports/overdue?format=csv'
+```
+
+```
+loan_id,book_id,title,member_id,name,email,due_on,days_overdue
+1,1,Dune,1,Ada,ada@example.com,2026-01-24,3
+```
