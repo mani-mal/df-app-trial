@@ -244,6 +244,95 @@ class TestExpiry:
         assert all_of_grace[0]["state"] == "fulfilled"
 
 
+class TestAvailableWithStaleReadyHold:
+    def test_expired_ready_hold_without_waiting_keeps_copy_available(
+        self, client, monkeypatch
+    ):
+        monkeypatch.setattr(clock, "today", lambda: datetime.date(2026, 1, 10))
+        book = add_book(client, copies=2)
+        ada = add_member(client, name="Ada", email="ada@example.com")
+        grace = add_member(client, name="Grace", email="grace@example.com")
+        ada_loan = create_loan(client, book["id"], ada["id"]).json()
+        grace_loan = create_loan(client, book["id"], grace["id"]).json()
+        assert create_hold(client, book["id"], ada["id"]).status_code == 201
+        assert client.post(f"/loans/{ada_loan['id']}/return").status_code == 200
+        assert client.post(f"/loans/{grace_loan['id']}/return").status_code == 200
+        today_box = [datetime.date(2026, 1, 14)]
+        monkeypatch.setattr(clock, "today", lambda: today_box[0])
+        assert client.get(f"/books/{book['id']}").json()["available"] == 2
+        assert client.get("/books").json()[0]["available"] == 2
+        assert client.get(f"/books/{book['id']}/holds").json() == [
+            {
+                "id": 1,
+                "book_id": book["id"],
+                "member_id": ada["id"],
+                "placed_on": "2026-01-10",
+                "ready_on": "2026-01-10",
+                "expires_on": "2026-01-13",
+                "state": "ready",
+                "position": 1,
+            }
+        ]
+
+    def test_expired_ready_hold_with_waiting_passes_copy_on(
+        self, client, monkeypatch
+    ):
+        monkeypatch.setattr(clock, "today", lambda: datetime.date(2026, 1, 10))
+        book = add_book(client, copies=2)
+        ada = add_member(client, name="Ada", email="ada@example.com")
+        grace = add_member(client, name="Grace", email="grace@example.com")
+        ada_loan = create_loan(client, book["id"], ada["id"]).json()
+        grace_loan = create_loan(client, book["id"], grace["id"]).json()
+        assert create_hold(client, book["id"], ada["id"]).status_code == 201
+        assert create_hold(client, book["id"], grace["id"]).status_code == 201
+        assert client.post(f"/loans/{ada_loan['id']}/return").status_code == 200
+        assert client.post(f"/loans/{grace_loan['id']}/return").status_code == 200
+        today_box = [datetime.date(2026, 1, 14)]
+        monkeypatch.setattr(clock, "today", lambda: today_box[0])
+        assert client.get(f"/books/{book['id']}").json()["available"] == 1
+        assert client.get("/books").json()[0]["available"] == 1
+        assert client.get(f"/books/{book['id']}/holds").json() == [
+            {
+                "id": 1,
+                "book_id": book["id"],
+                "member_id": ada["id"],
+                "placed_on": "2026-01-10",
+                "ready_on": "2026-01-10",
+                "expires_on": "2026-01-13",
+                "state": "ready",
+                "position": 1,
+            },
+            {
+                "id": 2,
+                "book_id": book["id"],
+                "member_id": grace["id"],
+                "placed_on": "2026-01-10",
+                "ready_on": None,
+                "expires_on": None,
+                "state": "waiting",
+                "position": 2,
+            },
+        ]
+
+    def test_ready_hold_expiring_tomorrow_still_counts(self, client, monkeypatch):
+        today_box = [datetime.date(2026, 1, 8)]
+        monkeypatch.setattr(clock, "today", lambda: today_box[0])
+        book = add_book(client, copies=2)
+        ada = add_member(client, name="Ada", email="ada@example.com")
+        grace = add_member(client, name="Grace", email="grace@example.com")
+        ada_loan = create_loan(client, book["id"], ada["id"]).json()
+        grace_loan = create_loan(client, book["id"], grace["id"]).json()
+        assert create_hold(client, book["id"], ada["id"]).status_code == 201
+        assert client.post(f"/loans/{ada_loan['id']}/return").status_code == 200
+        assert client.post(f"/loans/{grace_loan['id']}/return").status_code == 200
+        today_box[0] = datetime.date(2026, 1, 10)
+        hold = client.get(f"/books/{book['id']}/holds").json()[0]
+        assert hold["state"] == "ready"
+        assert hold["expires_on"] == "2026-01-11"
+        assert client.get(f"/books/{book['id']}").json()["available"] == 1
+        assert client.get("/books").json()[0]["available"] == 1
+
+
 class TestCancelHold:
     def test_cancel_waiting_hold_is_204_and_removals(self, client, monkeypatch):
         monkeypatch.setattr(clock, "today", lambda: datetime.date(2026, 1, 10))

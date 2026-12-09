@@ -271,6 +271,31 @@ def count_ready_holds_for_book(conn, book_id):
     return row[0]
 
 
+def count_available_copies(conn, book_id, today_iso):
+    book = conn.execute("SELECT copies FROM books WHERE id = ?", (book_id,)).fetchone()
+    if book is None:
+        return None
+    open_loans = conn.execute(
+        "SELECT COUNT(*) FROM loans WHERE book_id = ? AND returned_on IS NULL",
+        (book_id,),
+    ).fetchone()[0]
+    ready = conn.execute(
+        "SELECT expires_on FROM holds WHERE book_id = ? AND state = 'ready'",
+        (book_id,),
+    ).fetchall()
+    stale = sum(
+        1
+        for hold in ready
+        if hold["expires_on"] is not None and hold["expires_on"] <= today_iso
+    )
+    fresh = len(ready) - stale
+    waiting = conn.execute(
+        "SELECT COUNT(*) FROM holds WHERE book_id = ? AND state = 'waiting'",
+        (book_id,),
+    ).fetchone()[0]
+    return book["copies"] - open_loans - (fresh + min(stale, waiting))
+
+
 def _promote_oldest_waiting(conn, book_id, ready_on, expires_on):
     row = conn.execute(
         "SELECT id FROM holds WHERE book_id = ? AND state = 'waiting' "
