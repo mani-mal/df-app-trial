@@ -568,6 +568,43 @@ class TestPatchCopiesWithReadyHolds:
         assert all_holds[0]["state"] == "expired"
         assert all_holds[0]["id"] == linus_hold["id"]
 
+    def test_patch_without_copies_keeps_stale_ready_hold(self, client, monkeypatch):
+        monkeypatch.setattr(clock, "today", lambda: datetime.date(2026, 1, 10))
+        book, borrower, loan_id = make_full_book(client)
+        ada = add_member(client, name="Ada", email="ada@example.com")
+        assert create_hold(client, book["id"], ada["id"]).status_code == 201
+        assert client.post(f"/loans/{loan_id}/return").status_code == 200
+        ada_hold = client.get(f"/members/{ada['id']}/holds").json()[0]
+        assert ada_hold["state"] == "ready"
+        assert ada_hold["expires_on"] == "2026-01-13"
+        today_box = [datetime.date(2026, 1, 14)]
+        monkeypatch.setattr(clock, "today", lambda: today_box[0])
+        response = client.patch(f"/books/{book['id']}", json={"title": "New"})
+        assert response.status_code == 200
+        assert response.json()["title"] == "New"
+        holds = client.get(f"/books/{book['id']}/holds").json()
+        assert holds == [
+            {
+                "id": ada_hold["id"],
+                "book_id": book["id"],
+                "member_id": ada["id"],
+                "placed_on": "2026-01-10",
+                "ready_on": "2026-01-10",
+                "expires_on": "2026-01-13",
+                "state": "ready",
+                "position": 1,
+            }
+        ]
+        response = client.patch(f"/books/{book['id']}", json={"copies": 1})
+        assert response.status_code == 200
+        assert response.json()["copies"] == 1
+        assert client.get(f"/books/{book['id']}/holds").json() == []
+        all_holds = client.get(
+            f"/members/{ada['id']}/holds", params={"state": "all"}
+        ).json()
+        assert all_holds[0]["state"] == "expired"
+        assert all_holds[0]["id"] == ada_hold["id"]
+
 
 class TestConcurrentSameMemberHolds:
     @pytest.fixture()
