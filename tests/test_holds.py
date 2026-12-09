@@ -187,6 +187,28 @@ class TestReadyHoldBorrow:
         assert still_waiting[0]["state"] == "waiting"
         assert still_waiting[0]["position"] == 1
 
+    def test_borrow_copy_for_deleted_book_returns_no_book(self, tmp_path):
+        from reading_list import db
+
+        conn = db.connect(str(tmp_path / "library.db"))
+        try:
+            book_id = db.add_book(conn, "Dune", "Frank Herbert")
+            member_id = db.add_member(conn, "Ada", "ada@example.com")
+            db.delete_book(conn, book_id)
+            result = db.borrow_copy(
+                conn,
+                book_id,
+                member_id,
+                "2026-01-10",
+                "2026-01-24",
+                today_iso="2026-01-10",
+                ready_expires_on="2026-01-13",
+            )
+            assert result == "no_book"
+            assert conn.execute("SELECT COUNT(*) FROM loans").fetchone()[0] == 0
+        finally:
+            conn.close()
+
 
 class TestExpiry:
     def test_expired_ready_hold_passes_copy_to_next(self, client, monkeypatch):
@@ -523,6 +545,29 @@ class TestPatchCopiesWithReadyHolds:
         assert updated["copies"] == 2
         assert updated["available"] == 0
 
+    def test_expired_ready_hold_stops_blocking_lower_copies(self, client, monkeypatch):
+        monkeypatch.setattr(clock, "today", lambda: datetime.date(2026, 1, 10))
+        book = add_book(client, copies=2)
+        ada = add_member(client, name="Ada", email="ada@example.com")
+        grace = add_member(client, name="Grace", email="grace@example.com")
+        linus = add_member(client, name="Linus", email="linus@example.com")
+        ada_loan = create_loan(client, book["id"], ada["id"]).json()
+        create_loan(client, book["id"], grace["id"])
+        linus_hold = create_hold(client, book["id"], linus["id"]).json()
+        assert client.post(f"/loans/{ada_loan['id']}/return").status_code == 200
+        today_box = [datetime.date(2026, 1, 10)]
+        monkeypatch.setattr(clock, "today", lambda: today_box[0])
+        today_box[0] = datetime.date(2026, 1, 14)
+        response = client.patch(f"/books/{book['id']}", json={"copies": 1})
+        assert response.status_code == 200
+        assert response.json()["copies"] == 1
+        assert client.get(f"/books/{book['id']}/holds").json() == []
+        all_holds = client.get(
+            f"/members/{linus['id']}/holds", params={"state": "all"}
+        ).json()
+        assert all_holds[0]["state"] == "expired"
+        assert all_holds[0]["id"] == linus_hold["id"]
+
 
 class TestConcurrentSameMemberHolds:
     @pytest.fixture()
@@ -564,3 +609,43 @@ class TestConcurrentSameMemberHolds:
         active = file_client.get(f"/members/{ada['id']}/holds").json()
         assert len(active) == 1
         assert active[0]["state"] == "waiting"
+
+
+class TestConcurrentLastCopyBorrow:
+    @pytest.fixture()
+    def file_client(self, tmp_path):
+        from reading_list.app import create_app
+
+        app = create_app(str(tmp_path / "library.db"))
+        with TestClient(app) as test_client:
+            yield test_client
+
+    def test_two_threads_borrowing_last_copy_get_one_201_and_one_409(
+        self, file_client, monkeypatch
+    ):
+        monkeypatch.setattr(clock, "today", lambda: datetime.date(2026, 1, 10))
+        book = add_book(file_client, copies=1)
+        ada = add_member(file_client, name="Ada", email="ada@example.com")
+        grace = add_member(file_client, name="Grace", email="grace@example.com")
+        barrier = threading.Barrier(2)
+        results = {}
+
+        def borrow(key, member_id):
+            barrier.wait()
+            results[key] = create_loan(file_client, book["id"], member_id)
+
+        threads = [
+            threading.Thread(target=borrow, args=(key, member["id"]))
+            for key, member in (("ada", ada), ("grace", grace))
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+        for thread in threads:
+            assert not thread.is_alive()
+        assert sorted(results[key].status_code for key in results) == [201, 409]
+        open_loans = file_client.get("/loans", params={"open": "true"}).json()
+        assert len(open_loans) == 1
+        assert open_loans[0]["book_id"] == book["id"]
+        assert file_client.get(f"/books/{book['id']}").json()["available"] == 0

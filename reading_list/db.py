@@ -406,6 +406,61 @@ def delete_book(conn, book_id):
     return None
 
 
+def update_book(
+    conn,
+    book_id,
+    title,
+    author,
+    isbn,
+    copies,
+    today_iso=None,
+    ready_expires_on=None,
+):
+    conn.rollback()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        book = conn.execute(
+            "SELECT * FROM books WHERE id = ?", (book_id,)
+        ).fetchone()
+        if book is None:
+            conn.rollback()
+            return "no_book"
+        if today_iso is not None:
+            _expire_stale_ready_holds(conn, book_id, today_iso, ready_expires_on)
+        open_loans = count_open_loans_for_book(conn, book_id)
+        ready_holds = count_ready_holds_for_book(conn, book_id)
+        if copies < open_loans + ready_holds:
+            conn.rollback()
+            if open_loans > 0 and ready_holds == 0:
+                return "blocked_loans"
+            return "blocked_holds"
+        title = str(title).strip()
+        if not title:
+            raise ValueError("title must not be blank")
+        author = str(author).strip()
+        if not author:
+            raise ValueError("author must not be blank")
+        if isbn is not None:
+            isbn = str(isbn).strip() or None
+        if isbn is not None:
+            row = conn.execute(
+                "SELECT 1 FROM books WHERE isbn = ? AND id != ?",
+                (isbn, book_id),
+            ).fetchone()
+            if row is not None:
+                raise ValueError("isbn already exists")
+        conn.execute(
+            "UPDATE books SET title = ?, author = ?, isbn = ?, copies = ? "
+            "WHERE id = ?",
+            (title, author, isbn, copies, book_id),
+        )
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    return get_book(conn, book_id)
+
+
 def _ready_holds_for_book(conn, book_id):
     rows = conn.execute(
         "SELECT * FROM holds WHERE book_id = ? AND state = 'ready' "
@@ -421,6 +476,13 @@ def borrow_copy(
     conn.rollback()
     conn.execute("BEGIN IMMEDIATE")
     try:
+        book_row = conn.execute(
+            "SELECT copies FROM books WHERE id = ?", (book_id,)
+        ).fetchone()
+        if book_row is None:
+            conn.rollback()
+            return "no_book"
+        copies = book_row["copies"]
         ready = None
         if today_iso is not None:
             _expire_stale_ready_holds(conn, book_id, today_iso, ready_expires_on)
@@ -432,9 +494,6 @@ def borrow_copy(
                 ),
                 None,
             )
-            copies = conn.execute(
-                "SELECT copies FROM books WHERE id = ?", (book_id,)
-            ).fetchone()[0]
             open_loans = conn.execute(
                 "SELECT COUNT(*) FROM loans "
                 "WHERE book_id = ? AND returned_on IS NULL",

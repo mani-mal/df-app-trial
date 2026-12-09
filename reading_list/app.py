@@ -284,47 +284,29 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
                 if "isbn" in (payload.model_fields_set & declared)
                 else book["isbn"]
             )
-            if new_isbn is not None:
-                new_isbn = str(new_isbn).strip() or None
             new_copies = (
                 payload.copies if payload.copies is not None else book["copies"]
             )
-            open_loans = db.count_open_loans_for_book(conn, book_id)
-            ready_holds = db.count_ready_holds_for_book(conn, book_id)
-            if new_copies < open_loans + ready_holds:
-                if open_loans > 0 and ready_holds == 0:
-                    raise _ApiError(409, "cannot lower copies below open loans")
+            today = clock.today()
+            result = db.update_book(
+                conn,
+                book_id,
+                new_title,
+                new_author,
+                new_isbn,
+                new_copies,
+                today_iso=today.isoformat(),
+                ready_expires_on=(today + timedelta(days=3)).isoformat(),
+            )
+            if result == "no_book":
+                raise _ApiError(404, "book not found")
+            if result == "blocked_loans":
+                raise _ApiError(409, "cannot lower copies below open loans")
+            if result == "blocked_holds":
                 raise _ApiError(
                     409, "cannot lower copies below open loans and ready holds"
                 )
-            try:
-                if str(new_title).strip() == "":
-                    raise ValueError("title must not be blank")
-                if str(new_author).strip() == "":
-                    raise ValueError("author must not be blank")
-                if new_isbn is not None:
-                    row = conn.execute(
-                        "SELECT 1 FROM books WHERE isbn = ? AND id != ?",
-                        (new_isbn, book_id),
-                    ).fetchone()
-                    if row is not None:
-                        raise ValueError("isbn already exists")
-                conn.execute(
-                    "UPDATE books SET title = ?, author = ?, isbn = ?, copies = ? "
-                    "WHERE id = ?",
-                    (
-                        str(new_title).strip(),
-                        str(new_author).strip(),
-                        new_isbn,
-                        new_copies,
-                        book_id,
-                    ),
-                )
-                conn.commit()
-                return db.get_book(conn, book_id)
-            except ValueError:
-                conn.rollback()
-                raise
+            return result
 
         try:
             return _retry_on_locked(conn, update)
@@ -465,6 +447,8 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
                 raise _ApiError(409, "member has overdue loans")
             if result == "no_copies":
                 raise _ApiError(409, "no copies available")
+            if result == "no_book":
+                raise _ApiError(404, "book not found")
             return result
 
         loan_id = _retry_on_locked(conn, borrow)
