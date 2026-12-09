@@ -288,6 +288,7 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
                 payload.copies if payload.copies is not None else book["copies"]
             )
             today = clock.today()
+            copies_included = payload.copies is not None
             result = db.update_book(
                 conn,
                 book_id,
@@ -295,8 +296,12 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
                 new_author,
                 new_isbn,
                 new_copies,
-                today_iso=today.isoformat(),
-                ready_expires_on=(today + timedelta(days=3)).isoformat(),
+                today_iso=today.isoformat() if copies_included else None,
+                ready_expires_on=(
+                    (today + timedelta(days=3)).isoformat()
+                    if copies_included
+                    else None
+                ),
             )
             if result == "no_book":
                 raise _ApiError(404, "book not found")
@@ -306,6 +311,7 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
                 raise _ApiError(
                     409, "cannot lower copies below open loans and ready holds"
                 )
+            result["available"] = _available_copies(conn, result, book_id)
             return result
 
         try:

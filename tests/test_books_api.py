@@ -22,6 +22,12 @@ def add_book(client, title="Dune", author="Frank Herbert", isbn=None, copies=Non
     return response.json()
 
 
+def add_member(client, name="Ada Lovelace", email="ada@example.com"):
+    response = client.post("/members", json={"name": name, "email": email})
+    assert response.status_code == 201
+    return response.json()
+
+
 class TestCreateBook:
     def test_creates_book_and_returns_201_with_all_fields(self, client):
         response = client.post("/books", json={"title": "Dune", "author": "Frank Herbert"})
@@ -288,6 +294,7 @@ class TestPatchBook:
             "author": "Frank Herbert",
             "isbn": None,
             "copies": 1,
+            "available": 1,
         }
 
     def test_update_author_isbn_and_copies(self, client):
@@ -303,6 +310,7 @@ class TestPatchBook:
             "author": "Brian Herbert",
             "isbn": "222",
             "copies": 5,
+            "available": 5,
         }
 
     def test_update_to_own_isbn_is_not_a_conflict(self, client):
@@ -405,6 +413,20 @@ class TestPatchBook:
         response = client.patch(f"/books/{book['id']}", json={})
         assert response.status_code == 422
         assert isinstance(response.json()["detail"], str)
+
+    def test_patch_returns_available_like_get(self, client):
+        book = add_book(client, copies=3)
+        member = add_member(client)
+        assert (
+            client.post(
+                "/loans", json={"book_id": book["id"], "member_id": member["id"]}
+            ).status_code
+            == 201
+        )
+        response = client.patch(f"/books/{book['id']}", json={"title": "New"})
+        assert response.status_code == 200
+        assert response.json()["available"] == 2
+        assert response.json() == client.get(f"/books/{book['id']}").json()
 
     def test_undecremented_book_survives_failed_patch(self, client):
         book = add_book(client, isbn="111", copies=1)
