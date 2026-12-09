@@ -272,6 +272,76 @@ curl -s 'http://127.0.0.1:8000/members/1/loans?status=all'
 [{"id": 1, "book_id": 1, "title": "Dune", "loaned_on": "2026-01-10", "due_on": "2026-01-24", "returned_on": null, "renewals": 0}]
 ```
 
+### `POST /books/{book_id}/holds`
+
+Place a hold for a member on a book that has no copy free. `404` for an unknown book
+or member, `409` with `"a copy is available; borrow it"` when a copy is free, `409`
+with `"member already holds this book"` for a second waiting or ready hold of the
+same member on the same book, `409` with `"member has overdue loans"` when the
+member is already overdue. `position` is the queue position (1 for the first
+waiting hold of that book).
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/books/1/holds \
+  -H 'Content-Type: application/json' \
+  -d '{"member_id": 2}'
+```
+
+```json
+{"id": 1, "book_id": 1, "member_id": 2, "placed_on": "2026-01-10", "ready_on": null, "expires_on": null, "state": "waiting", "position": 1}
+```
+
+(`HTTP/1.1 201 Created`)
+
+### `DELETE /holds/{hold_id}`
+
+Cancel a waiting or ready hold. `404` for an unknown hold, `409` with
+`"hold is not active"` otherwise; then `204`. Cancelling a ready hold passes the
+copy to the next waiting hold.
+
+```bash
+curl -s -o /dev/null -w '%{http_code}' -X DELETE http://127.0.0.1:8000/holds/1
+```
+
+```
+204
+```
+
+### `GET /books/{book_id}/holds`
+
+The book's active holds (waiting and ready) in queue order, each with a
+`position`. `404` for an unknown book.
+
+```bash
+curl -s http://127.0.0.1:8000/books/1/holds
+```
+
+```json
+[{"id": 1, "book_id": 1, "member_id": 2, "placed_on": "2026-01-10", "ready_on": null, "expires_on": null, "state": "waiting", "position": 1}]
+```
+
+### `GET /members/{member_id}/holds`
+
+A member's holds. Query param: `state` (`active` or `all`, default `active`);
+`active` means waiting and ready. `404` for an unknown member, `422` for another
+state.
+
+```bash
+curl -s 'http://127.0.0.1:8000/members/2/holds?state=all'
+```
+
+```json
+[{"id": 1, "book_id": 1, "member_id": 2, "placed_on": "2026-01-10", "ready_on": "2026-01-10", "expires_on": "2026-01-13", "state": "ready"}]
+```
+
+When a loan is returned and the book has a waiting hold, the oldest waiting hold
+becomes ready in the same transaction (`ready_on` = today, `expires_on` =
+`ready_on` + 3 days). While a book has a ready hold, only that hold's member may
+borrow the copy it keeps (`409` `"copy is held for another member"` for anyone
+else); that member's borrow marks the hold fulfilled. A ready hold past its
+`expires_on` counts as expired: it is marked expired and the copy is passed to
+the next waiting hold before any borrow is decided.
+
 ### `GET /reports/overdue`
 
 Open loans whose due date is before today, most overdue first. Query params: `min_days`

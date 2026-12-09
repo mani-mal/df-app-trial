@@ -103,7 +103,7 @@
         appendEmpty(bookList, books.length === 0 ? "No books yet." : "No books match.");
         return;
       }
-      var built = buildTable(["Title", "Author", "Available / copies"]);
+      var built = buildTable(["Title", "Author", "Available / copies", ""]);
       visible.forEach(function (book) {
         var row = document.createElement("tr");
         var titleCell = document.createElement("td");
@@ -112,9 +112,20 @@
         authorCell.textContent = book.author;
         var copiesCell = document.createElement("td");
         copiesCell.textContent = book.available + " / " + book.copies;
+        var actionCell = document.createElement("td");
+        if (book.available <= 0) {
+          var holdButton = document.createElement("button");
+          holdButton.type = "button";
+          holdButton.textContent = "Hold";
+          holdButton.addEventListener("click", function () {
+            placeHold(book.id);
+          });
+          actionCell.appendChild(holdButton);
+        }
         row.appendChild(titleCell);
         row.appendChild(authorCell);
         row.appendChild(copiesCell);
+        row.appendChild(actionCell);
         built.tbody.appendChild(row);
       });
       bookList.appendChild(built.table);
@@ -217,6 +228,66 @@
     function showStatus(kind, message) {
       statusEl.className = "status " + kind;
       statusEl.textContent = message;
+    }
+
+    function placeHold(bookId) {
+      var email = memberInput.value.trim();
+      if (email === "") {
+        showStatus("error", "Enter a member email in the Borrow form first.");
+        return;
+      }
+      fetch("/members?q=" + encodeURIComponent(email))
+        .then(function (response) {
+          if (!response.ok) {
+            throw new Error("could not look up members");
+          }
+          return response.json();
+        })
+        .then(function (members) {
+          var needle = email.toLowerCase();
+          var match = null;
+          for (var i = 0; i < members.length; i += 1) {
+            if (members[i].email.toLowerCase() === needle) {
+              match = members[i];
+              break;
+            }
+          }
+          if (match === null) {
+            showStatus("error", "No member with that email.");
+            return null;
+          }
+          return fetch("/books/" + bookId + "/holds", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ member_id: match.id }),
+          }).then(function (response) {
+            if (response.ok) {
+              showStatus("ok", "Hold placed.");
+              return loadBooks().then(loadOverdue);
+            }
+            return response
+              .text()
+              .then(function (text) {
+                var detail;
+                try {
+                  var parsed = JSON.parse(text);
+                  if (parsed && typeof parsed === "object" && parsed.detail !== undefined) {
+                    detail = parsed.detail;
+                  }
+                } catch (ignored) {
+                  detail = undefined;
+                }
+                if (detail === undefined || detail === null || detail === "") {
+                  detail = text;
+                }
+                showStatus("error", String(detail));
+                return null;
+              });
+          });
+        })
+        .catch(function (error) {
+          showStatus("error", String(error));
+        });
     }
 
     borrowForm.addEventListener("submit", function (event) {
