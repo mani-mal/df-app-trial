@@ -314,6 +314,65 @@ class TestAvailableWithStaleReadyHold:
             },
         ]
 
+    def test_multiple_expired_ready_holds_capped_by_waiting_holds(self, monkeypatch):
+        from reading_list import db
+
+        monkeypatch.setattr(clock, "today", lambda: datetime.date(2026, 1, 14))
+        conn = db.connect(":memory:")
+        try:
+            book_id = db.add_book(conn, "Dune", "Frank Herbert", copies=3)
+            ada = db.add_member(conn, "Ada", "ada@example.com")
+            grace = db.add_member(conn, "Grace", "grace@example.com")
+            linus = db.add_member(conn, "Linus", "linus@example.com")
+            conn.execute(
+                "INSERT INTO holds (book_id, member_id, placed_on, ready_on, expires_on, state) "
+                "VALUES (?, ?, '2026-01-10', '2026-01-10', '2026-01-13', 'ready')",
+                (book_id, ada),
+            )
+            conn.execute(
+                "INSERT INTO holds (book_id, member_id, placed_on, ready_on, expires_on, state) "
+                "VALUES (?, ?, '2026-01-10', '2026-01-10', '2026-01-13', 'ready')",
+                (book_id, grace),
+            )
+            conn.execute(
+                "INSERT INTO holds (book_id, member_id, placed_on, state) "
+                "VALUES (?, ?, '2026-01-10', 'waiting')",
+                (book_id, linus),
+            )
+            conn.commit()
+            assert db.count_available_copies(conn, book_id, "2026-01-14") == 2
+        finally:
+            conn.close()
+
+    def test_patch_title_with_expired_ready_hold_keeps_it_ready(self, client, monkeypatch):
+        monkeypatch.setattr(clock, "today", lambda: datetime.date(2026, 1, 10))
+        book = add_book(client, copies=2)
+        ada = add_member(client, name="Ada", email="ada@example.com")
+        grace = add_member(client, name="Grace", email="grace@example.com")
+        ada_loan = create_loan(client, book["id"], ada["id"]).json()
+        grace_loan = create_loan(client, book["id"], grace["id"]).json()
+        assert create_hold(client, book["id"], ada["id"]).status_code == 201
+        assert client.post(f"/loans/{ada_loan['id']}/return").status_code == 200
+        assert client.post(f"/loans/{grace_loan['id']}/return").status_code == 200
+        today_box = [datetime.date(2026, 1, 14)]
+        monkeypatch.setattr(clock, "today", lambda: today_box[0])
+        response = client.patch(f"/books/{book['id']}", json={"title": "New"})
+        assert response.status_code == 200
+        assert response.json()["available"] == 2
+        holds = client.get(f"/books/{book['id']}/holds").json()
+        assert holds == [
+            {
+                "id": 1,
+                "book_id": book["id"],
+                "member_id": ada["id"],
+                "placed_on": "2026-01-10",
+                "ready_on": "2026-01-10",
+                "expires_on": "2026-01-13",
+                "state": "ready",
+                "position": 1,
+            }
+        ]
+
     def test_ready_hold_expiring_tomorrow_still_counts(self, client, monkeypatch):
         today_box = [datetime.date(2026, 1, 8)]
         monkeypatch.setattr(clock, "today", lambda: today_box[0])

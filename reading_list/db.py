@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS holds (
 );
 """
 
+_STALE_READY_HOLD = "expires_on IS NOT NULL AND expires_on <= ?"
+
 
 def connect(path: str, check_same_thread: bool = True, uri: bool = False) -> sqlite3.Connection:
     conn = sqlite3.connect(
@@ -272,28 +274,20 @@ def count_ready_holds_for_book(conn, book_id):
 
 
 def count_available_copies(conn, book_id, today_iso):
-    book = conn.execute("SELECT copies FROM books WHERE id = ?", (book_id,)).fetchone()
-    if book is None:
-        return None
-    open_loans = conn.execute(
-        "SELECT COUNT(*) FROM loans WHERE book_id = ? AND returned_on IS NULL",
-        (book_id,),
-    ).fetchone()[0]
-    ready = conn.execute(
-        "SELECT expires_on FROM holds WHERE book_id = ? AND state = 'ready'",
-        (book_id,),
-    ).fetchall()
-    stale = sum(
-        1
-        for hold in ready
-        if hold["expires_on"] is not None and hold["expires_on"] <= today_iso
-    )
-    fresh = len(ready) - stale
-    waiting = conn.execute(
-        "SELECT COUNT(*) FROM holds WHERE book_id = ? AND state = 'waiting'",
-        (book_id,),
-    ).fetchone()[0]
-    return book["copies"] - open_loans - (fresh + min(stale, waiting))
+    row = conn.execute(
+        "SELECT b.copies - "
+        "(SELECT COUNT(*) FROM loans l WHERE l.book_id = b.id AND l.returned_on IS NULL) - "
+        "(SELECT COUNT(*) FROM holds h WHERE h.book_id = b.id AND h.state = 'ready' "
+        f"AND NOT ({_STALE_READY_HOLD})) - "
+        "MIN("
+        f"(SELECT COUNT(*) FROM holds h2 WHERE h2.book_id = b.id AND h2.state = 'ready' "
+        f"AND ({_STALE_READY_HOLD})), "
+        "(SELECT COUNT(*) FROM holds h3 WHERE h3.book_id = b.id AND h3.state = 'waiting')"
+        ") "
+        "FROM books b WHERE b.id = ?",
+        (today_iso, today_iso, book_id),
+    ).fetchone()
+    return row[0] if row is not None else None
 
 
 def _promote_oldest_waiting(conn, book_id, ready_on, expires_on):
@@ -313,8 +307,8 @@ def _promote_oldest_waiting(conn, book_id, ready_on, expires_on):
 
 def _expire_stale_ready_holds(conn, book_id, today_iso, ready_expires_on):
     stale = conn.execute(
-        "SELECT id FROM holds WHERE book_id = ? AND state = 'ready' "
-        "AND expires_on IS NOT NULL AND expires_on <= ?",
+        f"SELECT id FROM holds WHERE book_id = ? AND state = 'ready' "
+        f"AND ({_STALE_READY_HOLD})",
         (book_id, today_iso),
     ).fetchall()
     for row in stale:
