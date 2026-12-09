@@ -290,8 +290,13 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
                 payload.copies if payload.copies is not None else book["copies"]
             )
             open_loans = db.count_open_loans_for_book(conn, book_id)
-            if new_copies < open_loans:
-                raise _ApiError(409, "cannot lower copies below open loans")
+            ready_holds = db.count_ready_holds_for_book(conn, book_id)
+            if new_copies < open_loans + ready_holds:
+                if open_loans > 0 and ready_holds == 0:
+                    raise _ApiError(409, "cannot lower copies below open loans")
+                raise _ApiError(
+                    409, "cannot lower copies below open loans and ready holds"
+                )
             try:
                 if str(new_title).strip() == "":
                     raise ValueError("title must not be blank")
@@ -329,14 +334,11 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
     @app.delete("/books/{book_id}", status_code=204)
     def delete_book(book_id: int, conn=Depends(request_db)):
         def delete():
-            book = db.get_book(conn, book_id)
-            if book is None:
+            if db.get_book(conn, book_id) is None:
                 raise _ApiError(404, "book not found")
             if db.count_open_loans_for_book(conn, book_id) > 0:
                 raise _ApiError(409, "book has open loans")
-            conn.execute("DELETE FROM loans WHERE book_id = ?", (book_id,))
-            conn.execute("DELETE FROM books WHERE id = ?", (book_id,))
-            conn.commit()
+            db.delete_book(conn, book_id)
             return None
 
         return _retry_on_locked(conn, delete)
@@ -416,14 +418,17 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
     @app.delete("/members/{member_id}", status_code=204)
     def delete_member(member_id: int, conn=Depends(request_db)):
         def delete():
-            member = db.get_member(conn, member_id)
-            if member is None:
+            if db.get_member(conn, member_id) is None:
                 raise _ApiError(404, "member not found")
             if db.count_open_loans_for_member(conn, member_id) > 0:
                 raise _ApiError(409, "member has open loans")
-            conn.execute("DELETE FROM loans WHERE member_id = ?", (member_id,))
-            conn.execute("DELETE FROM members WHERE id = ?", (member_id,))
-            conn.commit()
+            today = clock.today()
+            db.delete_member(
+                conn,
+                member_id,
+                ready_on=today.isoformat(),
+                expires_on=(today + timedelta(days=3)).isoformat(),
+            )
             return None
 
         return _retry_on_locked(conn, delete)
@@ -523,23 +528,26 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
         def place():
             _require_book_or_404(conn, book_id)
             _require_member_or_404(conn, payload.member_id)
-            book = db.get_book(conn, book_id)
-            if _available_copies(conn, book, book_id) > 0:
-                raise _ApiError(409, "a copy is available; borrow it")
-            if db.member_has_active_hold(conn, book_id, payload.member_id):
-                raise _ApiError(409, "member already holds this book")
-            if (
-                db.count_overdue_open_loans_for_member(
-                    conn, payload.member_id, clock.today().isoformat()
-                )
-                > 0
-            ):
-                raise _ApiError(409, "member has overdue loans")
+            today = clock.today()
             return db.place_hold(
-                conn, book_id, payload.member_id, clock.today().isoformat()
+                conn,
+                book_id,
+                payload.member_id,
+                today.isoformat(),
+                today_iso=today.isoformat(),
+                ready_expires_on=(today + timedelta(days=3)).isoformat(),
             )
 
-        hold_id, position = _retry_on_locked(conn, place)
+        result = _retry_on_locked(conn, place)
+        if isinstance(result, str):
+            if result == "no_book":
+                raise _ApiError(404, "book not found")
+            if result == "copy_available":
+                raise _ApiError(409, "a copy is available; borrow it")
+            if result == "already_holds":
+                raise _ApiError(409, "member already holds this book")
+            raise _ApiError(409, "member has overdue loans")
+        hold_id, position = result
         return _retry_on_locked(
             conn,
             lambda: _hold_view(db.get_hold(conn, hold_id), position=position),
