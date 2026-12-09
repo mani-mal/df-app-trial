@@ -22,6 +22,15 @@ CREATE TABLE IF NOT EXISTS loans (
     returned_on TEXT,
     renewals INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS holds (
+    id INTEGER PRIMARY KEY,
+    book_id INTEGER NOT NULL,
+    member_id INTEGER NOT NULL,
+    placed_on TEXT NOT NULL,
+    ready_on TEXT NULL,
+    expires_on TEXT NULL,
+    state TEXT NOT NULL CHECK (state IN ('waiting','ready','fulfilled','cancelled','expired'))
+);
 """
 
 
@@ -35,6 +44,21 @@ def connect(path: str, check_same_thread: bool = True, uri: bool = False) -> sql
     loan_columns = {row[1] for row in conn.execute("PRAGMA table_info(loans)")}
     if "renewals" not in loan_columns:
         conn.execute("ALTER TABLE loans ADD COLUMN renewals INTEGER NOT NULL DEFAULT 0")
+    table_names = {
+        row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+    }
+    if "holds" not in table_names:
+        conn.execute(
+            "CREATE TABLE holds ("
+            " id INTEGER PRIMARY KEY,"
+            " book_id INTEGER NOT NULL,"
+            " member_id INTEGER NOT NULL,"
+            " placed_on TEXT NOT NULL,"
+            " ready_on TEXT NULL,"
+            " expires_on TEXT NULL,"
+            " state TEXT NOT NULL CHECK (state IN ('waiting','ready','fulfilled','cancelled','expired'))"
+            ")"
+        )
     conn.commit()
     return conn
 
@@ -114,24 +138,6 @@ def add_loan(conn, book_id, member_id, loaned_on, due_on):
     return cur.lastrowid
 
 
-def borrow_copy(conn, book_id, member_id, loaned_on, due_on):
-    conn.rollback()
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        cur = conn.execute(
-            "INSERT INTO loans (book_id, member_id, loaned_on, due_on) "
-            "SELECT ?, ?, ?, ? FROM books "
-            "WHERE id = ? AND (SELECT COUNT(*) FROM loans "
-            "WHERE book_id = ? AND returned_on IS NULL) < copies",
-            (book_id, member_id, loaned_on, due_on, book_id, book_id),
-        )
-        conn.commit()
-    except BaseException:
-        conn.rollback()
-        raise
-    return cur.lastrowid if cur.rowcount > 0 else None
-
-
 def get_loan(conn, loan_id):
     row = conn.execute("SELECT * FROM loans WHERE id = ?", (loan_id,)).fetchone()
     return dict(row) if row is not None else None
@@ -194,15 +200,6 @@ def count_overdue_open_loans_for_member(conn, member_id, today_iso):
     return row[0]
 
 
-def return_loan(conn, loan_id, returned_on):
-    cur = conn.execute(
-        "UPDATE loans SET returned_on = ? WHERE id = ? AND returned_on IS NULL",
-        (returned_on, loan_id),
-    )
-    conn.commit()
-    return cur.rowcount > 0
-
-
 def renew_loan(conn, loan_id, days, today_iso):
     cur = conn.execute(
         "UPDATE loans SET due_on = date(due_on, '+' || ? || ' days'), "
@@ -229,3 +226,185 @@ def list_loans_for_member(conn, member_id, status="all"):
     query += " ORDER BY loans.loaned_on DESC, loans.id DESC"
     rows = conn.execute(query, params).fetchall()
     return [dict(row) for row in rows]
+
+
+def list_active_holds_for_book(conn, book_id):
+    rows = conn.execute(
+        "SELECT * FROM holds WHERE book_id = ? AND state IN ('waiting', 'ready') "
+        "ORDER BY (state = 'ready') DESC, placed_on, id",
+        (book_id,),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def list_holds_for_member(conn, member_id, state="active"):
+    if state == "active":
+        query = (
+            "SELECT * FROM holds WHERE member_id = ? AND state IN ('waiting', 'ready') "
+            "ORDER BY placed_on, id"
+        )
+    else:
+        query = "SELECT * FROM holds WHERE member_id = ? ORDER BY placed_on, id"
+    rows = conn.execute(query, (member_id,)).fetchall()
+    return [dict(row) for row in rows]
+
+
+def member_has_active_hold(conn, book_id, member_id):
+    row = conn.execute(
+        "SELECT 1 FROM holds WHERE book_id = ? AND member_id = ? "
+        "AND state IN ('waiting', 'ready') LIMIT 1",
+        (book_id, member_id),
+    ).fetchone()
+    return row is not None
+
+
+def get_hold(conn, hold_id):
+    row = conn.execute("SELECT * FROM holds WHERE id = ?", (hold_id,)).fetchone()
+    return dict(row) if row is not None else None
+
+
+def count_ready_holds_for_book(conn, book_id):
+    row = conn.execute(
+        "SELECT COUNT(*) FROM holds WHERE book_id = ? AND state = 'ready'",
+        (book_id,),
+    ).fetchone()
+    return row[0]
+
+
+def _promote_oldest_waiting(conn, book_id, ready_on, expires_on):
+    row = conn.execute(
+        "SELECT id FROM holds WHERE book_id = ? AND state = 'waiting' "
+        "ORDER BY placed_on, id LIMIT 1",
+        (book_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    conn.execute(
+        "UPDATE holds SET state = 'ready', ready_on = ?, expires_on = ? WHERE id = ?",
+        (ready_on, expires_on, row["id"]),
+    )
+    return row["id"]
+
+
+def _expire_stale_ready_holds(conn, book_id, today_iso, ready_expires_on):
+    stale = conn.execute(
+        "SELECT id FROM holds WHERE book_id = ? AND state = 'ready' "
+        "AND expires_on IS NOT NULL AND expires_on <= ?",
+        (book_id, today_iso),
+    ).fetchall()
+    for row in stale:
+        conn.execute("UPDATE holds SET state = 'expired' WHERE id = ?", (row["id"],))
+        _promote_oldest_waiting(conn, book_id, today_iso, ready_expires_on)
+
+
+def place_hold(conn, book_id, member_id, placed_on):
+    conn.rollback()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        held = conn.execute(
+            "SELECT COUNT(*) FROM holds WHERE book_id = ? "
+            "AND state IN ('waiting', 'ready')",
+            (book_id,),
+        ).fetchone()[0]
+        cur = conn.execute(
+            "INSERT INTO holds (book_id, member_id, placed_on, state) "
+            "VALUES (?, ?, ?, 'waiting')",
+            (book_id, member_id, placed_on),
+        )
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    return cur.lastrowid, held + 1
+
+
+def cancel_hold(conn, hold_id, ready_on=None, expires_on=None):
+    conn.rollback()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute("SELECT * FROM holds WHERE id = ?", (hold_id,)).fetchone()
+        if row is None or row["state"] not in ("waiting", "ready"):
+            conn.rollback()
+            return False
+        conn.execute("UPDATE holds SET state = 'cancelled' WHERE id = ?", (hold_id,))
+        if row["state"] == "ready":
+            _promote_oldest_waiting(conn, row["book_id"], ready_on, expires_on)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    return True
+
+
+def _ready_hold_for_book(conn, book_id):
+    return conn.execute(
+        "SELECT * FROM holds WHERE book_id = ? AND state = 'ready' "
+        "ORDER BY ready_on, id LIMIT 1",
+        (book_id,),
+    ).fetchone()
+
+
+def borrow_copy(
+    conn, book_id, member_id, loaned_on, due_on, today_iso=None, ready_expires_on=None
+):
+    conn.rollback()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        ready = None
+        if today_iso is not None:
+            _expire_stale_ready_holds(conn, book_id, today_iso, ready_expires_on)
+            ready = _ready_hold_for_book(conn, book_id)
+            if ready is not None and ready["member_id"] != member_id:
+                conn.commit()
+                return "held"
+        cur = conn.execute(
+            "INSERT INTO loans (book_id, member_id, loaned_on, due_on) "
+            "SELECT ?, ?, ?, ? FROM books "
+            "WHERE id = ? AND (SELECT COUNT(*) FROM loans "
+            "WHERE book_id = ? AND returned_on IS NULL) < copies",
+            (book_id, member_id, loaned_on, due_on, book_id, book_id),
+        )
+        if cur.rowcount == 0:
+            conn.rollback()
+            return "no_copies"
+        if today_iso is not None:
+            overdue = conn.execute(
+                "SELECT COUNT(*) FROM loans "
+                "WHERE member_id = ? AND returned_on IS NULL AND due_on < ?",
+                (member_id, today_iso),
+            ).fetchone()[0]
+            if overdue > 0:
+                conn.rollback()
+                return "overdue"
+        if ready is not None:
+            conn.execute("UPDATE holds SET state = 'fulfilled' WHERE id = ?", (ready["id"],))
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    return cur.lastrowid
+
+
+def return_loan(conn, loan_id, returned_on, today_iso=None, ready_expires_on=None):
+    conn.rollback()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute(
+            "SELECT book_id FROM loans WHERE id = ? AND returned_on IS NULL",
+            (loan_id,),
+        ).fetchone()
+        if row is None:
+            conn.rollback()
+            return False
+        conn.execute(
+            "UPDATE loans SET returned_on = ? WHERE id = ?", (returned_on, loan_id)
+        )
+        if today_iso is not None:
+            _expire_stale_ready_holds(conn, row["book_id"], today_iso, ready_expires_on)
+            if _ready_hold_for_book(conn, row["book_id"]) is None:
+                _promote_oldest_waiting(conn, row["book_id"], today_iso, ready_expires_on)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    return True

@@ -64,6 +64,12 @@ class RenewLoan(BaseModel):
     days: Optional[int] = Field(default=None, ge=1, le=30, strict=True)
 
 
+class HoldCreate(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    member_id: int
+
+
 class _ApiError(Exception):
     def __init__(self, status_code: int, message: str):
         super().__init__(status_code, message)
@@ -172,11 +178,32 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
             "renewals": loan["renewals"],
         }
 
+    def _hold_view(hold, position=None):
+        view = {
+            "id": hold["id"],
+            "book_id": hold["book_id"],
+            "member_id": hold["member_id"],
+            "placed_on": hold["placed_on"],
+            "ready_on": hold["ready_on"],
+            "expires_on": hold["expires_on"],
+            "state": hold["state"],
+        }
+        if position is not None:
+            view["position"] = position
+        return view
+
     def _require_book_or_404(conn, book_id):
         book = db.get_book(conn, book_id)
         if book is None:
             raise _ApiError(404, "book not found")
         return book
+
+    def _available_copies(conn, book, book_id):
+        return (
+            book["copies"]
+            - db.count_open_loans_for_book(conn, book_id)
+            - db.count_ready_holds_for_book(conn, book_id)
+        )
 
     def _require_member_or_404(conn, member_id):
         member = db.get_member(conn, member_id)
@@ -222,9 +249,7 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
                 books = [book for book in books if book["author"].lower() == needle]
             page = books[offset : offset + limit]
             for book in page:
-                book["available"] = book["copies"] - db.count_open_loans_for_book(
-                    conn, book["id"]
-                )
+                book["available"] = _available_copies(conn, book, book["id"])
             return page
 
         return _retry_on_locked(conn, read)
@@ -235,9 +260,7 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
             book = db.get_book(conn, book_id)
             if book is None:
                 raise _ApiError(404, "book not found")
-            book["available"] = book["copies"] - db.count_open_loans_for_book(
-                conn, book_id
-            )
+            book["available"] = _available_copies(conn, book, book_id)
             return book
 
         return _retry_on_locked(conn, read)
@@ -422,12 +445,22 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
                 raise _ApiError(409, "member has overdue loans")
             days = payload.days if payload.days is not None else 14
             due_on = (today + timedelta(days=days)).isoformat()
-            loan_id = db.borrow_copy(
-                conn, payload.book_id, payload.member_id, today.isoformat(), due_on
+            result = db.borrow_copy(
+                conn,
+                payload.book_id,
+                payload.member_id,
+                today.isoformat(),
+                due_on,
+                today_iso=today.isoformat(),
+                ready_expires_on=(today + timedelta(days=3)).isoformat(),
             )
-            if loan_id is None:
+            if result == "held":
+                raise _ApiError(409, "copy is held for another member")
+            if result == "overdue":
+                raise _ApiError(409, "member has overdue loans")
+            if result == "no_copies":
                 raise _ApiError(409, "no copies available")
-            return loan_id
+            return result
 
         loan_id = _retry_on_locked(conn, borrow)
         return _retry_on_locked(
@@ -442,7 +475,14 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
                 raise _ApiError(404, "loan not found")
             if loan["returned_on"] is not None:
                 raise _ApiError(409, "loan already returned")
-            if not db.return_loan(conn, loan_id, clock.today().isoformat()):
+            today = clock.today()
+            if not db.return_loan(
+                conn,
+                loan_id,
+                today.isoformat(),
+                today_iso=today.isoformat(),
+                ready_expires_on=(today + timedelta(days=3)).isoformat(),
+            ):
                 raise _ApiError(409, "loan already returned")
             return True
 
@@ -477,6 +517,79 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
 
         _retry_on_locked(conn, do_renew)
         return _retry_on_locked(conn, lambda: _loan_view(db.get_loan(conn, loan_id)))
+
+    @app.post("/books/{book_id}/holds", status_code=201)
+    def create_hold(book_id: int, payload: HoldCreate, conn=Depends(request_db)):
+        def place():
+            _require_book_or_404(conn, book_id)
+            _require_member_or_404(conn, payload.member_id)
+            book = db.get_book(conn, book_id)
+            if _available_copies(conn, book, book_id) > 0:
+                raise _ApiError(409, "a copy is available; borrow it")
+            if db.member_has_active_hold(conn, book_id, payload.member_id):
+                raise _ApiError(409, "member already holds this book")
+            if (
+                db.count_overdue_open_loans_for_member(
+                    conn, payload.member_id, clock.today().isoformat()
+                )
+                > 0
+            ):
+                raise _ApiError(409, "member has overdue loans")
+            return db.place_hold(
+                conn, book_id, payload.member_id, clock.today().isoformat()
+            )
+
+        hold_id, position = _retry_on_locked(conn, place)
+        return _retry_on_locked(
+            conn,
+            lambda: _hold_view(db.get_hold(conn, hold_id), position=position),
+        )
+
+    @app.delete("/holds/{hold_id}", status_code=204)
+    def cancel_hold(hold_id: int, conn=Depends(request_db)):
+        def cancel():
+            hold = db.get_hold(conn, hold_id)
+            if hold is None:
+                raise _ApiError(404, "hold not found")
+            today = clock.today()
+            if not db.cancel_hold(
+                conn,
+                hold_id,
+                ready_on=today.isoformat(),
+                expires_on=(today + timedelta(days=3)).isoformat(),
+            ):
+                raise _ApiError(409, "hold is not active")
+            return None
+
+        return _retry_on_locked(conn, cancel)
+
+    @app.get("/books/{book_id}/holds")
+    def list_holds_for_book(book_id: int, conn=Depends(request_db)):
+        def read():
+            _require_book_or_404(conn, book_id)
+            holds = db.list_active_holds_for_book(conn, book_id)
+            return [
+                _hold_view(hold, position=index)
+                for index, hold in enumerate(holds, start=1)
+            ]
+
+        return _retry_on_locked(conn, read)
+
+    @app.get("/members/{member_id}/holds")
+    def list_holds_for_member(
+        member_id: int,
+        state: str = Query("active"),
+        conn=Depends(request_db),
+    ):
+        def read():
+            _require_member_or_404(conn, member_id)
+            if state not in ("active", "all"):
+                raise _ApiError(422, "state must be active or all")
+            return [
+                _hold_view(hold) for hold in db.list_holds_for_member(conn, member_id, state)
+            ]
+
+        return _retry_on_locked(conn, read)
 
     @app.get("/loans")
     def list_loans(
