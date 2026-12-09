@@ -105,7 +105,7 @@ Unknown id: `404`.
 ### `PATCH /books/{book_id}`
 
 Update any of `title`, `author`, `isbn`, `copies`. `422` with no fields, `409` for a
-duplicate ISBN or lowering `copies` below the number of open loans.
+duplicate ISBN or lowering `copies` below the number of open loans and ready holds.
 
 ```bash
 curl -s -X PATCH http://127.0.0.1:8000/books/1 \
@@ -119,7 +119,8 @@ curl -s -X PATCH http://127.0.0.1:8000/books/1 \
 
 ### `DELETE /books/{book_id}`
 
-`409` while the book has open loans, then `204`.
+`409` while the book has open loans, then `204`. The book's holds are deleted in the
+same transaction.
 
 ```bash
 curl -s -o /dev/null -w '%{http_code}' -X DELETE http://127.0.0.1:8000/books/1
@@ -186,7 +187,9 @@ curl -s -X PATCH http://127.0.0.1:8000/members/1 \
 
 ### `DELETE /members/{member_id}`
 
-`409` while the member has open loans, then `204`.
+`409` while the member has open loans, then `204`. Each of the member's ready holds
+passes its copy on to the next waiting hold of that book (as cancelling does), then all
+the member's holds are deleted, in the same transaction.
 
 ```bash
 curl -s -o /dev/null -w '%{http_code}' -X DELETE http://127.0.0.1:8000/members/1
@@ -278,8 +281,8 @@ Place a hold for a member on a book that has no copy free. `404` for an unknown 
 or member, `409` with `"a copy is available; borrow it"` when a copy is free, `409`
 with `"member already holds this book"` for a second waiting or ready hold of the
 same member on the same book, `409` with `"member has overdue loans"` when the
-member is already overdue. `position` is the queue position (1 for the first
-waiting hold of that book).
+member is already overdue. `position` is the hold's place in the book's queue of
+active holds, ready holds first.
 
 ```bash
 curl -s -X POST http://127.0.0.1:8000/books/1/holds \
@@ -336,9 +339,12 @@ curl -s 'http://127.0.0.1:8000/members/2/holds?state=all'
 
 When a loan is returned and the book has a waiting hold, the oldest waiting hold
 becomes ready in the same transaction (`ready_on` = today, `expires_on` =
-`ready_on` + 3 days). While a book has a ready hold, only that hold's member may
-borrow the copy it keeps (`409` `"copy is held for another member"` for anyone
-else); that member's borrow marks the hold fulfilled. A ready hold past its
+`ready_on` + 3 days). Each ready hold keeps one copy of the book for its member:
+a member without a ready hold on the book may borrow while open loans plus ready
+holds are below the copy count, and a member with a ready hold may borrow while
+open loans are below the copy count; that borrow marks the hold fulfilled. A
+refused borrow gets `409` `"copy is held for another member"` when the book has
+ready holds, otherwise `409` `"no copies available"`. A ready hold past its
 `expires_on` counts as expired: it is marked expired and the copy is passed to
 the next waiting hold before any borrow is decided.
 
