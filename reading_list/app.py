@@ -198,12 +198,8 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
             raise _ApiError(404, "book not found")
         return book
 
-    def _available_copies(conn, book, book_id):
-        return (
-            book["copies"]
-            - db.count_open_loans_for_book(conn, book_id)
-            - db.count_ready_holds_for_book(conn, book_id)
-        )
+    def _available_copies(conn, book_id):
+        return db.count_available_copies(conn, book_id, clock.today().isoformat())
 
     def _require_member_or_404(conn, member_id):
         member = db.get_member(conn, member_id)
@@ -249,7 +245,7 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
                 books = [book for book in books if book["author"].lower() == needle]
             page = books[offset : offset + limit]
             for book in page:
-                book["available"] = _available_copies(conn, book, book["id"])
+                book["available"] = _available_copies(conn, book["id"])
             return page
 
         return _retry_on_locked(conn, read)
@@ -260,7 +256,7 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
             book = db.get_book(conn, book_id)
             if book is None:
                 raise _ApiError(404, "book not found")
-            book["available"] = _available_copies(conn, book, book_id)
+            book["available"] = _available_copies(conn, book_id)
             return book
 
         return _retry_on_locked(conn, read)
@@ -311,7 +307,7 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
                 raise _ApiError(
                     409, "cannot lower copies below open loans and ready holds"
                 )
-            result["available"] = _available_copies(conn, result, book_id)
+            result["available"] = _available_copies(conn, book_id)
             return result
 
         try:
