@@ -353,13 +353,18 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
 
         return _retry_on_locked(conn, read)
 
+    def _member_view(conn, member):
+        view = dict(member)
+        view["unpaid_fines_cents"] = db.sum_unpaid_fines_for_member(conn, member["id"])
+        return view
+
     @app.get("/members/{member_id}")
     def get_member(member_id: int, conn=Depends(request_db)):
         def read():
             member = db.get_member(conn, member_id)
             if member is None:
                 raise _ApiError(404, "member not found")
-            return member
+            return _member_view(conn, member)
 
         return _retry_on_locked(conn, read)
 
@@ -417,11 +422,24 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
 
         return _retry_on_locked(conn, delete)
 
+    @app.post("/members/{member_id}/fines/pay")
+    def pay_fines(member_id: int, conn=Depends(request_db)):
+        def pay():
+            member = db.get_member(conn, member_id)
+            if member is None:
+                raise _ApiError(404, "member not found")
+            db.pay_fines_for_member(conn, member_id)
+            return _member_view(conn, db.get_member(conn, member_id))
+
+        return _retry_on_locked(conn, pay)
+
     @app.post("/loans", status_code=201)
     def create_loan(payload: LoanCreate, conn=Depends(request_db)):
         def borrow():
             book = _require_book_or_404(conn, payload.book_id)
             _require_member_or_404(conn, payload.member_id)
+            if db.sum_unpaid_fines_for_member(conn, payload.member_id) >= 500:
+                raise _ApiError(409, "member has unpaid fines")
             today = clock.today()
             if db.count_open_loans_for_book(conn, payload.book_id) >= book["copies"]:
                 raise _ApiError(409, "no copies available")
@@ -447,6 +465,8 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
                 raise _ApiError(409, "copy is held for another member")
             if result == "overdue":
                 raise _ApiError(409, "member has overdue loans")
+            if result == "unpaid_fines":
+                raise _ApiError(409, "member has unpaid fines")
             if result == "no_copies":
                 raise _ApiError(409, "no copies available")
             if result == "no_book":

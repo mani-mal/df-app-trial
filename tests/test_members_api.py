@@ -215,6 +215,7 @@ class TestGetMember:
             "id": created["id"],
             "name": "Ada Lovelace",
             "email": "ada@example.com",
+            "unpaid_fines_cents": 0,
         }
 
     def test_unknown_id_is_404(self, client):
@@ -337,6 +338,7 @@ class TestPatchMember:
             "id": member["id"],
             "name": "Ada Lovelace",
             "email": "ada@example.com",
+            "unpaid_fines_cents": 0,
         }
 
 
