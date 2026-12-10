@@ -134,17 +134,18 @@ def list_members(conn):
     return [dict(row) for row in rows]
 
 
-def _round_rating(average):
-    return float(Decimal(average).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
+def _round_rating(total, count):
+    average = Decimal(total) / Decimal(count)
+    return float(average.quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
 
 
 def rating_stats(conn, book_id):
     row = conn.execute(
-        "SELECT COUNT(*), AVG(stars) FROM ratings WHERE book_id = ?", (book_id,)
+        "SELECT SUM(stars), COUNT(*) FROM ratings WHERE book_id = ?", (book_id,)
     ).fetchone()
-    count = row[0]
-    average = row[1]
-    return (_round_rating(average) if average is not None else None), count
+    total = row[0]
+    count = row[1]
+    return (_round_rating(total, count) if total is not None else None), count
 
 
 def set_rating(conn, book_id, member_id, stars, rated_on):

@@ -291,6 +291,52 @@ class TestRatingOnBook:
         assert books[book["id"]]["rating"] == 4.3
         assert books[book["id"]]["ratings"] == 4
 
+    def test_midpoint_average_rounds_half_up(self, client, monkeypatch):
+        monkeypatch.setattr(clock, "today", lambda: datetime.date(2026, 1, 10))
+        book = add_book(client, copies=20)
+        members = []
+        for index in range(20):
+            members.append(
+                add_member(
+                    client,
+                    name=f"Reader {index}",
+                    email=f"reader{index}@example.com",
+                )
+            )
+        for index, member in enumerate(members):
+            returned_loan(client, book, member)
+            stars = 5 if index < 11 else 4
+            assert rate(client, book["id"], member["id"], stars).status_code == 201
+        data = client.get(f"/books/{book['id']}").json()
+        assert data["rating"] == 4.6
+        assert data["ratings"] == 20
+        books = {entry["id"]: entry for entry in client.get("/books").json()}
+        assert books[book["id"]]["rating"] == 4.6
+        assert books[book["id"]]["ratings"] == 20
+
+    def test_midpoint_average_405_rounds_to_41(self, client, monkeypatch):
+        monkeypatch.setattr(clock, "today", lambda: datetime.date(2026, 1, 10))
+        book = add_book(client, copies=20)
+        members = []
+        for index in range(20):
+            members.append(
+                add_member(
+                    client,
+                    name=f"Reader {index}",
+                    email=f"reader{index}@example.com",
+                )
+            )
+        for index, member in enumerate(members):
+            returned_loan(client, book, member)
+            stars = 5 if index == 0 else 4
+            assert rate(client, book["id"], member["id"], stars).status_code == 201
+        data = client.get(f"/books/{book['id']}").json()
+        assert data["rating"] == 4.1
+        assert data["ratings"] == 20
+        books = {entry["id"]: entry for entry in client.get("/books").json()}
+        assert books[book["id"]]["rating"] == 4.1
+        assert books[book["id"]]["ratings"] == 20
+
     def test_rerating_updates_the_average(self, client, monkeypatch):
         monkeypatch.setattr(clock, "today", lambda: datetime.date(2026, 1, 10))
         book = add_book(client, copies=2)
