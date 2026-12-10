@@ -16,7 +16,8 @@ seed data lives in `tests/fixtures/`.
   and runs the suite with `pytest -q`; for a quicker run on an existing venv use
   `.venv/bin/python -m pytest -q`
 - Lint: `.venv/bin/python -m ruff check .` (line length 100, rules E, F, W, I)
-- Seed sample data: `.venv/bin/python -m reading_list.seed [db_path]`
+- Seed sample data: `.venv/bin/python -m reading_list.seed [db_path]` — the path
+  defaults to `READING_LIST_DB`, then `reading_list.db` (the same default as the app)
 
 ## Seed data
 

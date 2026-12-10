@@ -1,9 +1,13 @@
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 from reading_list import db, seed
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 class TestSeed:
@@ -46,3 +50,39 @@ class TestSeed:
         for member in members:
             assert member["name"]
             assert member["email"].count("@") == 1
+
+    def test_main_uses_reading_list_db_env_var(self, tmp_path):
+        db_path = tmp_path / "from_env.db"
+        result = subprocess.run(
+            [sys.executable, "-m", "reading_list.seed"],
+            cwd=REPO_ROOT,
+            env={**os.environ, "READING_LIST_DB": str(db_path)},
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, result.stderr
+        conn = db.connect(str(db_path))
+        try:
+            books, total = db.search_books(conn)
+            assert total == 4
+        finally:
+            conn.close()
+
+    def test_main_argument_wins_over_env_var(self, tmp_path):
+        arg_path = tmp_path / "from_arg.db"
+        env_path = tmp_path / "from_env.db"
+        result = subprocess.run(
+            [sys.executable, "-m", "reading_list.seed", str(arg_path)],
+            cwd=REPO_ROOT,
+            env={**os.environ, "READING_LIST_DB": str(env_path)},
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, result.stderr
+        conn = db.connect(str(arg_path))
+        try:
+            books, total = db.search_books(conn)
+            assert total == 4
+        finally:
+            conn.close()
+        assert not env_path.exists()
