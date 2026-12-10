@@ -1,6 +1,8 @@
 import pytest
 from fastapi.testclient import TestClient
 
+from reading_list import db
+
 
 @pytest.fixture()
 def client():
@@ -38,6 +40,32 @@ class TestSearchByQ:
         assert response.status_code == 200
         assert [book["id"] for book in response.json()] == [dune["id"]]
         assert response.headers["x-total-count"] == "1"
+
+    def test_q_finds_title_with_non_ascii_case(self, client):
+        target = add_book(client, title="Über", author="A")
+        add_book(client, title="Ueber", author="A")
+        response = client.get("/books", params={"q": "über"})
+        assert response.status_code == 200
+        assert [book["id"] for book in response.json()] == [target["id"]]
+        assert response.headers["x-total-count"] == "1"
+
+    def test_author_filter_finds_non_ascii_case(self, client):
+        target = add_book(client, title="Dune", author="Jürgen")
+        add_book(client, title="Other", author="Jurgen")
+        response = client.get("/books", params={"author": "jürgen"})
+        assert response.status_code == 200
+        assert [book["id"] for book in response.json()] == [target["id"]]
+        response = client.get("/books", params={"author": "JÜRGEN"})
+        assert [book["id"] for book in response.json()] == [target["id"]]
+
+    def test_backslash_in_q_is_literal_not_escape(self, client):
+        backslash = add_book(client, title="back\\slash", author="A")
+        plain = add_book(client, title="backslash", author="A")
+        response = client.get("/books", params={"q": "k\\s"})
+        assert response.status_code == 200
+        assert [book["id"] for book in response.json()] == [backslash["id"]]
+        response = client.get("/books", params={"q": "backslash"})
+        assert [book["id"] for book in response.json()] == [plain["id"]]
 
     def test_q_is_trimmed_before_matching(self, client):
         dune = add_book(client, title="Dune", author="Frank Herbert")
@@ -167,3 +195,25 @@ class TestResponseShape:
         assert response.status_code == 200
         assert isinstance(response.json(), list)
         assert response.headers["x-total-count"] == "2"
+
+
+class TestBookListQueryBudget:
+    def test_page_of_twenty_books_runs_at_most_six_statements(self, client, monkeypatch):
+        books = [add_book(client, title=f"Book {index:03d}", author="A") for index in range(20)]
+        per_book = [
+            client.get(f"/books/{book['id']}").json() for book in books
+        ]
+
+        statements = []
+        real_connect = db.connect
+
+        def traced_connect(*args, **kwargs):
+            conn = real_connect(*args, **kwargs)
+            conn.set_trace_callback(statements.append)
+            return conn
+
+        monkeypatch.setattr(db, "connect", traced_connect)
+        response = client.get("/books", params={"limit": 20})
+        assert response.status_code == 200
+        assert len(statements) <= 6
+        assert response.json() == per_book

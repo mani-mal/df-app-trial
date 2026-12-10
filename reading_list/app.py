@@ -214,6 +214,21 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
         view["rating"], view["ratings"] = db.rating_stats(conn, book["id"])
         return view
 
+    def _book_views(conn, books):
+        today = clock.today().isoformat()
+        book_ids = [book["id"] for book in books]
+        if not book_ids:
+            return []
+        available = db.count_available_copies(conn, book_ids, today)
+        ratings = db.rating_stats_for(conn, book_ids)
+        views = []
+        for book in books:
+            view = dict(book)
+            view["available"] = available.get(book["id"])
+            view["rating"], view["ratings"] = ratings[book["id"]]
+            views.append(view)
+        return views
+
     def _require_member_or_404(conn, member_id):
         member = db.get_member(conn, member_id)
         if member is None:
@@ -257,7 +272,7 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
                 conn, q=q, author=author, limit=limit, offset=offset
             )
             return JSONResponse(
-                content=[_book_view(conn, book) for book in books],
+                content=_book_views(conn, books),
                 headers={"X-Total-Count": str(total)},
             )
 
@@ -352,19 +367,7 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
 
     @app.get("/members")
     def list_members(q: Optional[str] = Query(None), conn=Depends(request_db)):
-        def read():
-            members = db.list_members(conn)
-            if q is not None:
-                needle = q.lower()
-                members = [
-                    member
-                    for member in members
-                    if needle in member["name"].lower()
-                    or needle in member["email"].lower()
-                ]
-            return members
-
-        return _retry_on_locked(conn, read)
+        return _retry_on_locked(conn, lambda: db.search_members(conn, q=q))
 
     def _member_view(conn, member):
         view = dict(member)

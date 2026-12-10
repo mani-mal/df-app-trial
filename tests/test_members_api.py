@@ -179,6 +179,15 @@ class TestListMembersQuery:
             by_email["id"],
         ]
 
+    def test_q_matches_name_with_non_ascii_case(self, client):
+        add_member(client, name="Jürgen", email="jurgen@example.com")
+        add_member(client, name="Jurgen", email="jurgen2@example.com")
+        response = client.get("/members", params={"q": "jürgen"})
+        assert response.status_code == 200
+        assert [member["name"] for member in response.json()] == ["Jürgen"]
+        response = client.get("/members", params={"q": "JÜRGEN"})
+        assert [member["name"] for member in response.json()] == ["Jürgen"]
+
     def test_q_returns_members_still_ordered_by_name_then_id(self, client):
         zeta = add_member(client, name="Zeta Ada", email="zeta@example.com")
         alpha_a = add_member(client, name="Ada Alpha", email="alpha.one@example.com")

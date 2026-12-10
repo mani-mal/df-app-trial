@@ -236,13 +236,13 @@ class TestAddBook:
         first = db.add_book(conn, "One", "Author", isbn="978123")
         with pytest.raises(ValueError, match="isbn already exists"):
             db.add_book(conn, "Two", "Author", isbn="978123")
-        assert len(db.list_books(conn)) == 1
+        assert len(db.search_books(conn)[0]) == 1
         assert db.get_book(conn, first) is not None
 
     def test_distinct_books_may_both_have_null_isbn(self, conn):
         db.add_book(conn, "One", "Author")
         db.add_book(conn, "Two", "Author")
-        assert len(db.list_books(conn)) == 2
+        assert len(db.search_books(conn)[0]) == 2
 
 
 class TestGetBook:
@@ -261,11 +261,12 @@ class TestGetBook:
         assert db.get_book(conn, 999) is None
 
 
-class TestListBooks:
+class TestSearchBooks:
     def test_returns_all_books_as_dicts(self, conn):
         beta = db.add_book(conn, "Beta", "Author")
         alpha = db.add_book(conn, "Alpha", "Author")
-        books = db.list_books(conn)
+        books, total = db.search_books(conn)
+        assert total == 2
         assert [book["id"] for book in books] == [alpha, beta]
         assert all(isinstance(book, dict) for book in books)
 
@@ -274,14 +275,16 @@ class TestListBooks:
         alpha = db.add_book(conn, "Alpha", "Author")
         duplicate_first = db.add_book(conn, "Alpha", "Author", isbn="111")
         duplicate_second = db.add_book(conn, "Alpha", "Author", isbn="222")
-        titles = db.list_books(conn)
+        titles, total = db.search_books(conn)
+        assert total == 4
         assert [book["id"] for book in titles] == [alpha, duplicate_first, duplicate_second, zeta]
 
     def test_title_tie_broken_by_ascending_id(self, conn):
         first = db.add_book(conn, "Same", "A")
         second = db.add_book(conn, "Same", "B")
         third = db.add_book(conn, "Same", "C")
-        books = db.list_books(conn)
+        books, total = db.search_books(conn)
+        assert total == 3
         assert [book["id"] for book in books] == [first, second, third]
 
 

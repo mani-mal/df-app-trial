@@ -54,6 +54,9 @@ def connect(path: str, check_same_thread: bool = True, uri: bool = False) -> sql
     conn = sqlite3.connect(
         path, check_same_thread=check_same_thread, uri=uri
     )
+    conn.create_function(
+        "casefold", 1, lambda value: None if value is None else str(value).casefold()
+    )
     conn.execute("PRAGMA foreign_keys = ON")
     conn.row_factory = sqlite3.Row
     conn.executescript(_SCHEMA)
@@ -100,11 +103,6 @@ def get_book(conn, book_id):
     return dict(row) if row is not None else None
 
 
-def list_books(conn):
-    rows = conn.execute("SELECT * FROM books ORDER BY title, id").fetchall()
-    return [dict(row) for row in rows]
-
-
 def _escape_like(text):
     return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
@@ -113,15 +111,15 @@ def search_books(conn, q=None, author=None, limit=50, offset=0):
     clauses = []
     params = []
     if author is not None:
-        clauses.append("author = ? COLLATE NOCASE")
+        clauses.append("casefold(author) = casefold(?)")
         params.append(author)
     if q is not None:
         needle = q.strip()
         if needle:
-            pattern = "%" + _escape_like(needle.lower()) + "%"
+            pattern = "%" + _escape_like(needle.casefold()) + "%"
             clauses.append(
-                "(LOWER(title) LIKE ? ESCAPE '\\' "
-                "OR LOWER(author) LIKE ? ESCAPE '\\')"
+                "(casefold(title) LIKE ? ESCAPE '\\' "
+                "OR casefold(author) LIKE ? ESCAPE '\\')"
             )
             params.extend([pattern, pattern])
     where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
@@ -162,6 +160,20 @@ def list_members(conn):
     return [dict(row) for row in rows]
 
 
+def search_members(conn, q=None):
+    if q is None:
+        return list_members(conn)
+    pattern = "%" + _escape_like(q.casefold()) + "%"
+    rows = conn.execute(
+        "SELECT * FROM members "
+        "WHERE casefold(name) LIKE ? ESCAPE '\\' "
+        "OR casefold(email) LIKE ? ESCAPE '\\' "
+        "ORDER BY name, id",
+        (pattern, pattern),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
 def _round_rating(total, count):
     average = Decimal(total) / Decimal(count)
     return float(average.quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
@@ -174,6 +186,25 @@ def rating_stats(conn, book_id):
     total = row[0]
     count = row[1]
     return (_round_rating(total, count) if total is not None else None), count
+
+
+def rating_stats_for(conn, book_ids):
+    book_ids = list(book_ids)
+    if not book_ids:
+        return {}
+    placeholders = ",".join("?" for _ in book_ids)
+    rows = conn.execute(
+        f"SELECT book_id, SUM(stars), COUNT(*) FROM ratings "
+        f"WHERE book_id IN ({placeholders}) GROUP BY book_id",
+        book_ids,
+    ).fetchall()
+    stats = {book_id: (None, 0) for book_id in book_ids}
+    for row in rows:
+        stats[row[0]] = (
+            _round_rating(row[1], row[2]) if row[1] is not None else None,
+            row[2],
+        )
+    return stats
 
 
 def set_rating(conn, book_id, member_id, stars, rated_on):
@@ -393,6 +424,24 @@ def count_ready_holds_for_book(conn, book_id):
 
 
 def count_available_copies(conn, book_id, today_iso):
+    if isinstance(book_id, (list, tuple, set)):
+        book_ids = list(book_id)
+        if not book_ids:
+            return {}
+        placeholders = ",".join("?" for _ in book_ids)
+        rows = conn.execute(
+            "SELECT b.id, b.copies - "
+            "(SELECT COUNT(*) FROM loans l WHERE l.book_id = b.id AND l.returned_on IS NULL) - "
+            "(SELECT COUNT(*) FROM holds h WHERE h.book_id = b.id AND h.state = 'ready' "
+            f"AND NOT ({_STALE_READY_HOLD})) - "
+            "MIN("
+            f"(SELECT COUNT(*) FROM holds h2 WHERE h2.book_id = b.id AND h2.state = 'ready' "
+            f"AND ({_STALE_READY_HOLD})), "
+            "(SELECT COUNT(*) FROM holds h3 WHERE h3.book_id = b.id AND h3.state = 'waiting')"
+            f") FROM books b WHERE b.id IN ({placeholders})",
+            [today_iso, today_iso] + book_ids,
+        ).fetchall()
+        return {row[0]: row[1] for row in rows}
     row = conn.execute(
         "SELECT b.copies - "
         "(SELECT COUNT(*) FROM loans l WHERE l.book_id = b.id AND l.returned_on IS NULL) - "
@@ -402,8 +451,7 @@ def count_available_copies(conn, book_id, today_iso):
         f"(SELECT COUNT(*) FROM holds h2 WHERE h2.book_id = b.id AND h2.state = 'ready' "
         f"AND ({_STALE_READY_HOLD})), "
         "(SELECT COUNT(*) FROM holds h3 WHERE h3.book_id = b.id AND h3.state = 'waiting')"
-        ") "
-        "FROM books b WHERE b.id = ?",
+        ") FROM books b WHERE b.id = ?",
         (today_iso, today_iso, book_id),
     ).fetchone()
     return row[0] if row is not None else None
