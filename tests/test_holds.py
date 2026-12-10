@@ -172,8 +172,8 @@ class TestReadyHoldBorrow:
         book, borrower, loan_id = make_full_book(client)
         ada = add_member(client, name="Ada", email="ada@example.com")
         grace = add_member(client, name="Grace", email="grace@example.com")
-        ada_hold = create_hold(client, book["id"], ada["id"]).json()
-        grace_hold = create_hold(client, book["id"], grace["id"]).json()
+        create_hold(client, book["id"], ada["id"])
+        create_hold(client, book["id"], grace["id"])
         assert client.post(f"/loans/{loan_id}/return").status_code == 200
         response = create_loan(client, book["id"], grace["id"])
         assert response.status_code == 409
@@ -661,7 +661,7 @@ class TestDeleteMemberWithHolds:
         book, borrower, loan_id = make_full_book(client)
         ada = add_member(client, name="Ada", email="ada@example.com")
         grace = add_member(client, name="Grace", email="grace@example.com")
-        ada_hold = create_hold(client, book["id"], ada["id"]).json()
+        create_hold(client, book["id"], ada["id"])
         grace_hold = create_hold(client, book["id"], grace["id"]).json()
         assert client.post(f"/loans/{loan_id}/return").status_code == 200
         response = client.delete(f"/members/{ada['id']}")
@@ -712,7 +712,7 @@ class TestPatchCopiesWithReadyHolds:
         ada = add_member(client, name="Ada", email="ada@example.com")
         grace = add_member(client, name="Grace", email="grace@example.com")
         linus = add_member(client, name="Linus", email="linus@example.com")
-        ada_loan = create_loan(client, book["id"], ada["id"]).json()
+        create_loan(client, book["id"], ada["id"])
         grace_loan = create_loan(client, book["id"], grace["id"]).json()
         assert create_hold(client, book["id"], linus["id"]).status_code == 201
         assert client.post(f"/loans/{grace_loan['id']}/return").status_code == 200

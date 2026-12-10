@@ -331,7 +331,7 @@ class TestAvailable:
         loan_a = create_loan(client, book["id"], member["id"]).json()
         assert client.get("/books").json()[0]["available"] == 2
         assert client.get(f"/books/{book['id']}").json()["available"] == 2
-        loan_b = create_loan(client, book["id"], member["id"]).json()
+        create_loan(client, book["id"], member["id"])
         assert client.get(f"/books/{book['id']}").json()["available"] == 1
         assert client.post(f"/loans/{loan_a['id']}/return").status_code == 200
         assert client.get("/books").json()[0]["available"] == 2
@@ -404,7 +404,9 @@ class TestPatchBookCopiesGuard:
         assert response.json()["copies"] == 2
         assert client.get(f"/books/{book['id']}").json()["available"] == 0
 
-    def test_copies_above_open_loans_is_allowed_and_other_fields_still_work(self, client, monkeypatch):
+    def test_copies_above_open_loans_is_allowed_and_other_fields_still_work(
+        self, client, monkeypatch
+    ):
         monkeypatch.setattr(clock, "today", lambda: datetime.date(2026, 1, 10))
         book = add_book(client, copies=2)
         member = add_member(client)

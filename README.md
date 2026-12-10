@@ -36,6 +36,8 @@ bash check.sh
 It installs `requirements.txt` into a fresh virtual environment and runs the test suite
 with pytest.
 
+To run the lint, use `.venv/bin/python -m ruff check .` from the project root.
+
 ## API
 
 All request bodies are JSON. `204` responses have no body.

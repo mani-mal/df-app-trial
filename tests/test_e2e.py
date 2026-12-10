@@ -30,7 +30,6 @@ def test_whole_flow(client, monkeypatch):
     )
     assert neuromancer.status_code == 201
     dune_id = dune.json()["id"]
-    neuromancer_id = neuromancer.json()["id"]
 
     member = client.post(
         "/members", json={"name": "Ada Lovelace", "email": "ada@example.com"}
