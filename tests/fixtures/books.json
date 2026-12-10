@@ -1,0 +1,6 @@
+[
+  {"title": "The Pragmatic Programmer", "author": "Andrew Hunt", "isbn": "9780135957059", "copies": 2},
+  {"title": "A Philosophy of Software Design", "author": "John Ousterhout", "isbn": "9781491973981", "copies": 1},
+  {"title": "The Mythical Man-Month", "author": "Frederick P. Brooks", "isbn": "9780201835953", "copies": 3},
+  {"title": "Dune", "author": "Frank Herbert", "isbn": "9780441172719", "copies": 1}
+]
