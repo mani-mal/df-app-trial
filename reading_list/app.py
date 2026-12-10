@@ -246,18 +246,20 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
 
     @app.get("/books")
     def list_books(
+        q: Optional[str] = Query(None),
         author: Optional[str] = Query(None),
         limit: int = Query(50, ge=1, le=100),
         offset: int = Query(0, ge=0),
         conn=Depends(request_db),
     ):
         def read():
-            books = db.list_books(conn)
-            if author is not None:
-                needle = author.lower()
-                books = [book for book in books if book["author"].lower() == needle]
-            page = books[offset : offset + limit]
-            return [_book_view(conn, book) for book in page]
+            books, total = db.search_books(
+                conn, q=q, author=author, limit=limit, offset=offset
+            )
+            return JSONResponse(
+                content=[_book_view(conn, book) for book in books],
+                headers={"X-Total-Count": str(total)},
+            )
 
         return _retry_on_locked(conn, read)
 
