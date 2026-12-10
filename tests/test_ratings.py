@@ -3,7 +3,7 @@ import datetime
 import pytest
 from fastapi.testclient import TestClient
 
-from reading_list import clock
+from reading_list import clock, db
 
 
 @pytest.fixture()
@@ -192,6 +192,52 @@ class TestCreateRating:
         assert isinstance(response.json()["detail"], str)
 
 
+class TestDeletedAfterRouteChecks:
+    def test_book_deleted_after_checks_is_404_and_stores_nothing(
+        self, file_client, monkeypatch
+    ):
+        client, db_path = file_client
+        monkeypatch.setattr(clock, "today", lambda: datetime.date(2026, 1, 10))
+        book = add_book(client)
+        ada = add_member(client)
+        returned_loan(client, book, ada)
+        calls = []
+
+        def fake_get_book(conn, book_id):
+            calls.append(book_id)
+            if len(calls) == 1:
+                return db.get_book(conn, book_id)
+            return None
+
+        monkeypatch.setattr(db, "get_book", fake_get_book)
+        response = rate(client, book["id"], ada["id"], 4)
+        assert response.status_code == 404
+        assert response.json() == {"detail": "book not found"}
+        assert rating_rows(db_path, book_id=book["id"]) == []
+
+    def test_member_deleted_after_checks_is_404_and_stores_nothing(
+        self, file_client, monkeypatch
+    ):
+        client, db_path = file_client
+        monkeypatch.setattr(clock, "today", lambda: datetime.date(2026, 1, 10))
+        book = add_book(client)
+        ada = add_member(client)
+        returned_loan(client, book, ada)
+        calls = []
+
+        def fake_get_member(conn, member_id):
+            calls.append(member_id)
+            if len(calls) == 1:
+                return db.get_member(conn, member_id)
+            return None
+
+        monkeypatch.setattr(db, "get_member", fake_get_member)
+        response = rate(client, book["id"], ada["id"], 4)
+        assert response.status_code == 404
+        assert response.json() == {"detail": "member not found"}
+        assert rating_rows(db_path, book_id=book["id"]) == []
+
+
 class TestRatingOnBook:
     def test_get_book_includes_rating_and_ratings(self, client, monkeypatch):
         monkeypatch.setattr(clock, "today", lambda: datetime.date(2026, 1, 10))
@@ -230,16 +276,20 @@ class TestRatingOnBook:
 
     def test_average_rounds_to_one_decimal(self, client, monkeypatch):
         monkeypatch.setattr(clock, "today", lambda: datetime.date(2026, 1, 10))
-        book = add_book(client, copies=3)
+        book = add_book(client, copies=4)
         ada = add_member(client, name="Ada", email="ada@example.com")
         grace = add_member(client, name="Grace", email="grace@example.com")
         linus = add_member(client, name="Linus", email="linus@example.com")
-        for member, stars in ((ada, 4), (grace, 5), (linus, 5)):
+        margaret = add_member(client, name="Margaret", email="margaret@example.com")
+        for member, stars in ((ada, 4), (grace, 4), (linus, 4), (margaret, 5)):
             returned_loan(client, book, member)
             assert rate(client, book["id"], member["id"], stars).status_code == 201
         data = client.get(f"/books/{book['id']}").json()
-        assert data["rating"] == 4.7
-        assert data["ratings"] == 3
+        assert data["rating"] == 4.3
+        assert data["ratings"] == 4
+        books = {book["id"]: book for book in client.get("/books").json()}
+        assert books[book["id"]]["rating"] == 4.3
+        assert books[book["id"]]["ratings"] == 4
 
     def test_rerating_updates_the_average(self, client, monkeypatch):
         monkeypatch.setattr(clock, "today", lambda: datetime.date(2026, 1, 10))

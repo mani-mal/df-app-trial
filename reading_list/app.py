@@ -580,9 +580,7 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
         def rate():
             _require_book_or_404(conn, book_id)
             _require_member_or_404(conn, payload.member_id)
-            if not db.member_returned_book(conn, book_id, payload.member_id):
-                raise _ApiError(409, "member has not read this book")
-            return db.upsert_rating(
+            return db.set_rating(
                 conn,
                 book_id,
                 payload.member_id,
@@ -590,7 +588,14 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
                 today.isoformat(),
             )
 
-        outcome, rating_id = _retry_on_locked(conn, rate)
+        result = _retry_on_locked(conn, rate)
+        if result == "no_book":
+            raise _ApiError(404, "book not found")
+        if result == "no_member":
+            raise _ApiError(404, "member not found")
+        if result == "not_read":
+            raise _ApiError(409, "member has not read this book")
+        outcome, rating_id = result
         response = {
             "id": rating_id,
             "book_id": book_id,

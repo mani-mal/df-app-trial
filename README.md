@@ -138,7 +138,7 @@ curl -s -X PATCH http://127.0.0.1:8000/books/1 \
 ```
 
 ```json
-{"id": 1, "title": "Dune", "author": "Frank Herbert", "isbn": null, "copies": 3, "available": 3}
+{"id": 1, "title": "Dune", "author": "Frank Herbert", "isbn": null, "copies": 3, "available": 3, "rating": null, "ratings": 0}
 ```
 
 ### `DELETE /books/{book_id}`

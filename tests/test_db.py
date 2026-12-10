@@ -103,6 +103,69 @@ class TestConnect:
         finally:
             conn.close()
 
+    def test_connect_creates_missing_holds_and_ratings_on_old_database(self, tmp_path):
+        path = str(tmp_path / "library.db")
+        raw = sqlite3.connect(path)
+        try:
+            raw.execute(
+                "CREATE TABLE books ("
+                " id INTEGER PRIMARY KEY,"
+                " title TEXT NOT NULL,"
+                " author TEXT NOT NULL,"
+                " isbn TEXT UNIQUE,"
+                " copies INTEGER NOT NULL CHECK (copies >= 1)"
+                ")"
+            )
+            raw.execute(
+                "CREATE TABLE members ("
+                " id INTEGER PRIMARY KEY,"
+                " name TEXT NOT NULL,"
+                " email TEXT NOT NULL UNIQUE"
+                ")"
+            )
+            raw.execute(
+                "CREATE TABLE loans ("
+                " id INTEGER PRIMARY KEY,"
+                " book_id INTEGER NOT NULL REFERENCES books(id),"
+                " member_id INTEGER NOT NULL REFERENCES members(id),"
+                " loaned_on TEXT NOT NULL,"
+                " due_on TEXT NOT NULL,"
+                " returned_on TEXT)"
+            )
+            raw.execute(
+                "INSERT INTO books (id, title, author, isbn, copies) "
+                "VALUES (1, 'Dune', 'Frank Herbert', NULL, 1)"
+            )
+            raw.execute(
+                "INSERT INTO members (id, name, email) VALUES (1, 'Ada', 'ada@example.com')"
+            )
+            raw.execute(
+                "INSERT INTO loans (book_id, member_id, loaned_on, due_on, returned_on) "
+                "VALUES (1, 1, '2026-01-01', '2026-01-15', NULL)"
+            )
+            raw.commit()
+        finally:
+            raw.close()
+
+        conn = db.connect(path)
+        try:
+            tables = {
+                row["name"] for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                )
+            }
+            assert "holds" in tables
+            assert "ratings" in tables
+            assert conn.execute("SELECT * FROM holds").fetchall() == []
+            assert conn.execute("SELECT * FROM ratings").fetchall() == []
+            loan = conn.execute("SELECT * FROM loans WHERE id = 1").fetchone()
+            assert loan["renewals"] == 0
+            assert loan["loaned_on"] == "2026-01-01"
+            assert loan["due_on"] == "2026-01-15"
+            assert loan["returned_on"] is None
+        finally:
+            conn.close()
+
     def test_connect_twice_on_same_database_does_not_error(self, tmp_path):
         path = str(tmp_path / "library.db")
         first = db.connect(path)
