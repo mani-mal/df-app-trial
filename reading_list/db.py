@@ -105,6 +105,34 @@ def list_books(conn):
     return [dict(row) for row in rows]
 
 
+def _escape_like(text):
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def search_books(conn, q=None, author=None, limit=50, offset=0):
+    clauses = []
+    params = []
+    if author is not None:
+        clauses.append("author = ? COLLATE NOCASE")
+        params.append(author)
+    if q is not None:
+        needle = q.strip()
+        if needle:
+            pattern = "%" + _escape_like(needle.lower()) + "%"
+            clauses.append(
+                "(LOWER(title) LIKE ? ESCAPE '\\' "
+                "OR LOWER(author) LIKE ? ESCAPE '\\')"
+            )
+            params.extend([pattern, pattern])
+    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    total = conn.execute(f"SELECT COUNT(*) FROM books{where}", params).fetchone()[0]
+    rows = conn.execute(
+        f"SELECT * FROM books{where} ORDER BY title, id LIMIT ? OFFSET ?",
+        params + [limit, offset],
+    ).fetchall()
+    return [dict(row) for row in rows], total
+
+
 def add_member(conn, name, email):
     name = str(name).strip()
     if not name:

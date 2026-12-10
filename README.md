@@ -80,14 +80,29 @@ curl -s -X POST http://127.0.0.1:8000/books \
 ### `GET /books`
 
 List books ordered by title, each with an `available` count, a `rating` and a
-`ratings` count. Query params: `author` (exact match, case-insensitive), `limit`
-(default 50, max 100), `offset`.
+`ratings` count. Query params:
+
+- `q` — substring of the title or the author, case-insensitive after trimming;
+  a blank `q` means no filter. `%` and `_` in `q` match literally, not as
+  wildcards.
+- `author` — exact match, case-insensitive. Applies together with `q` when both
+  are given.
+- `limit` — page size, 1 to 100 (default 50).
+- `offset` — books to skip, 0 or more (default 0).
+
+A `limit` or `offset` out of range or not an integer answers `422` with a
+`detail`. The response header `X-Total-Count` carries the number of matching
+books before paging.
 
 ```bash
-curl -s 'http://127.0.0.1:8000/books?author=herbert'
+curl -si 'http://127.0.0.1:8000/books?q=herbert'
 ```
 
-```json
+```
+HTTP/1.1 200 OK
+content-type: application/json
+x-total-count: 1
+
 [{"id": 1, "title": "Dune", "author": "Frank Herbert", "isbn": null, "copies": 2, "available": 2, "rating": null, "ratings": 0}]
 ```
 
