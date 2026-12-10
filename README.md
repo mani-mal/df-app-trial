@@ -225,10 +225,10 @@ curl -s -o /dev/null -w '%{http_code}' -X DELETE http://127.0.0.1:8000/members/1
 ### `POST /loans`
 
 Borrow a copy. `days` (1–60) defaults to 14. `404` for an unknown book or member, `409`
-with `"no copies available"` when every copy is out (checked and inserted atomically, so
-concurrent borrows cannot lend more copies than exist), `409` with `"member has overdue
-loans"` when the member is already overdue, and `409` with `"member has unpaid fines"`
-when the member's unpaid fines total 500 cents or more. A refused borrow changes nothing.
+with `"member has unpaid fines"` when the member's unpaid fines total 500 cents or more,
+`409` with `"no copies available"` when every copy is out (checked and inserted atomically,
+so concurrent borrows cannot lend more copies than exist), and `409` with `"member has
+overdue loans"` when the member is already overdue. A refused borrow changes nothing.
 
 ```bash
 curl -s -X POST http://127.0.0.1:8000/loans \

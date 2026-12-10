@@ -38,6 +38,8 @@ CREATE TABLE IF NOT EXISTS holds (
 
 _STALE_READY_HOLD = "expires_on IS NOT NULL AND expires_on <= ?"
 
+UNPAID_FINES_LIMIT_CENTS = 500
+
 
 def connect(path: str, check_same_thread: bool = True, uri: bool = False) -> sqlite3.Connection:
     conn = sqlite3.connect(
@@ -217,6 +219,10 @@ def sum_unpaid_fines_for_member(conn, member_id):
         (member_id,),
     ).fetchone()
     return row[0]
+
+
+def member_may_borrow(conn, member_id):
+    return sum_unpaid_fines_for_member(conn, member_id) < UNPAID_FINES_LIMIT_CENTS
 
 
 def pay_fines_for_member(conn, member_id):
@@ -568,13 +574,7 @@ def borrow_copy(
             if overdue > 0:
                 conn.commit()
                 return "overdue"
-            unpaid_fines = conn.execute(
-                "SELECT COALESCE(SUM(fine_cents), 0) FROM loans "
-                "WHERE member_id = ? AND fine_cents IS NOT NULL AND fine_cents > 0 "
-                "AND fine_paid = 0",
-                (member_id,),
-            ).fetchone()[0]
-            if unpaid_fines >= 500:
+            if not member_may_borrow(conn, member_id):
                 conn.commit()
                 return "unpaid_fines"
             cur = conn.execute(

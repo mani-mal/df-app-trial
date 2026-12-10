@@ -429,7 +429,10 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
             if member is None:
                 raise _ApiError(404, "member not found")
             db.pay_fines_for_member(conn, member_id)
-            return _member_view(conn, db.get_member(conn, member_id))
+            member = db.get_member(conn, member_id)
+            if member is None:
+                raise _ApiError(404, "member not found")
+            return _member_view(conn, member)
 
         return _retry_on_locked(conn, pay)
 
@@ -438,7 +441,7 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
         def borrow():
             book = _require_book_or_404(conn, payload.book_id)
             _require_member_or_404(conn, payload.member_id)
-            if db.sum_unpaid_fines_for_member(conn, payload.member_id) >= 500:
+            if not db.member_may_borrow(conn, payload.member_id):
                 raise _ApiError(409, "member has unpaid fines")
             today = clock.today()
             if db.count_open_loans_for_book(conn, payload.book_id) >= book["copies"]:
