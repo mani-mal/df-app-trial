@@ -733,6 +733,33 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
 
         return _retry_on_locked(conn, read)
 
+    @app.get("/reports/popular")
+    def popular_report(
+        days: int = Query(30, ge=1, le=365),
+        limit: int = Query(10, ge=1, le=50),
+        conn=Depends(request_db),
+    ):
+        def read():
+            since = (clock.today() - timedelta(days=days - 1)).isoformat()
+            rows = db.popular_books(conn, since, limit)
+            if not rows:
+                return []
+            ratings = db.rating_stats_for(
+                conn, [row["book_id"] for row in rows]
+            )
+            return [
+                {
+                    "book_id": row["book_id"],
+                    "title": row["title"],
+                    "author": row["author"],
+                    "loans": row["loans"],
+                    "rating": ratings[row["book_id"]][0],
+                }
+                for row in rows
+            ]
+
+        return _retry_on_locked(conn, read)
+
     return app
 
 
