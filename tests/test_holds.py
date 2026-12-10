@@ -392,6 +392,38 @@ class TestAvailableWithStaleReadyHold:
         assert client.get("/books").json()[0]["available"] == 1
 
 
+class TestAvailableFormsAgree:
+    def test_one_book_and_several_book_forms_agree(self, monkeypatch):
+        from reading_list import db
+
+        monkeypatch.setattr(clock, "today", lambda: datetime.date(2026, 1, 14))
+        conn = db.connect(":memory:")
+        try:
+            book_id = db.add_book(conn, "Dune", "Frank Herbert", copies=2)
+            ada = db.add_member(conn, "Ada", "ada@example.com")
+            grace = db.add_member(conn, "Grace", "grace@example.com")
+            linus = db.add_member(conn, "Linus", "linus@example.com")
+            db.add_loan(conn, book_id, ada, "2026-01-01", "2026-01-15")
+            conn.execute(
+                "INSERT INTO holds (book_id, member_id, placed_on, ready_on, expires_on, state) "
+                "VALUES (?, ?, '2026-01-10', '2026-01-10', '2026-01-13', 'ready')",
+                (book_id, grace),
+            )
+            conn.execute(
+                "INSERT INTO holds (book_id, member_id, placed_on, state) "
+                "VALUES (?, ?, '2026-01-11', 'waiting')",
+                (book_id, linus),
+            )
+            conn.commit()
+            one = db.count_available_copies(conn, book_id, "2026-01-14")
+            many = db.count_available_copies(conn, [book_id], "2026-01-14")
+            assert one == 0
+            assert many == {book_id: 0}
+            assert one == many[book_id]
+        finally:
+            conn.close()
+
+
 class TestCancelHold:
     def test_cancel_waiting_hold_is_204_and_removals(self, client, monkeypatch):
         monkeypatch.setattr(clock, "today", lambda: datetime.date(2026, 1, 10))

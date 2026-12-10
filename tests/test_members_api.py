@@ -214,6 +214,27 @@ class TestListMembersQuery:
         assert response.status_code == 200
         assert len(response.json()) == 2
 
+    def test_q_is_trimmed_before_matching(self, client):
+        add_member(client, name="Ada", email="ada@example.com")
+        add_member(client, name="Grace", email="grace@example.com")
+        response = client.get("/members", params={"q": " ada "})
+        assert response.status_code == 200
+        assert [member["name"] for member in response.json()] == ["Ada"]
+
+    def test_q_blank_after_trimming_answers_every_member(self, client):
+        add_member(client, name="Ada", email="ada@example.com")
+        add_member(client, name="Grace", email="grace@example.com")
+        response = client.get("/members", params={"q": "  "})
+        assert response.status_code == 200
+        assert [member["name"] for member in response.json()] == ["Ada", "Grace"]
+
+    def test_q_empty_answers_every_member(self, client):
+        add_member(client, name="Ada", email="ada@example.com")
+        add_member(client, name="Grace", email="grace@example.com")
+        response = client.get("/members", params={"q": ""})
+        assert response.status_code == 200
+        assert [member["name"] for member in response.json()] == ["Ada", "Grace"]
+
 
 class TestGetMember:
     def test_returns_existing_member(self, client):
