@@ -34,6 +34,14 @@ CREATE TABLE IF NOT EXISTS holds (
     expires_on TEXT NULL,
     state TEXT NOT NULL CHECK (state IN ('waiting','ready','fulfilled','cancelled','expired'))
 );
+CREATE TABLE IF NOT EXISTS ratings (
+    id INTEGER PRIMARY KEY,
+    book_id INTEGER NOT NULL REFERENCES books(id),
+    member_id INTEGER NOT NULL REFERENCES members(id),
+    stars INTEGER NOT NULL CHECK (stars BETWEEN 1 AND 5),
+    rated_on TEXT NOT NULL,
+    UNIQUE (book_id, member_id)
+);
 """
 
 _STALE_READY_HOLD = "expires_on IS NOT NULL AND expires_on <= ?"
@@ -68,6 +76,17 @@ def connect(path: str, check_same_thread: bool = True, uri: bool = False) -> sql
             " ready_on TEXT NULL,"
             " expires_on TEXT NULL,"
             " state TEXT NOT NULL CHECK (state IN ('waiting','ready','fulfilled','cancelled','expired'))"
+            ")"
+        )
+    if "ratings" not in table_names:
+        conn.execute(
+            "CREATE TABLE ratings ("
+            " id INTEGER PRIMARY KEY,"
+            " book_id INTEGER NOT NULL REFERENCES books(id),"
+            " member_id INTEGER NOT NULL REFERENCES members(id),"
+            " stars INTEGER NOT NULL CHECK (stars BETWEEN 1 AND 5),"
+            " rated_on TEXT NOT NULL,"
+            " UNIQUE (book_id, member_id)"
             ")"
         )
     conn.commit()
@@ -138,6 +157,54 @@ def get_member(conn, member_id):
 def list_members(conn):
     rows = conn.execute("SELECT * FROM members ORDER BY name, id").fetchall()
     return [dict(row) for row in rows]
+
+
+def rating_stats(conn, book_id):
+    row = conn.execute(
+        "SELECT COUNT(*), AVG(stars) FROM ratings WHERE book_id = ?", (book_id,)
+    ).fetchone()
+    count = row[0]
+    average = row[1]
+    return (round(average, 1) if average is not None else None), count
+
+
+def member_returned_book(conn, book_id, member_id):
+    row = conn.execute(
+        "SELECT 1 FROM loans WHERE book_id = ? AND member_id = ? "
+        "AND returned_on IS NOT NULL LIMIT 1",
+        (book_id, member_id),
+    ).fetchone()
+    return row is not None
+
+
+def upsert_rating(conn, book_id, member_id, stars, rated_on):
+    conn.rollback()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute(
+            "SELECT id FROM ratings WHERE book_id = ? AND member_id = ?",
+            (book_id, member_id),
+        ).fetchone()
+        if row is None:
+            cur = conn.execute(
+                "INSERT INTO ratings (book_id, member_id, stars, rated_on) "
+                "VALUES (?, ?, ?, ?)",
+                (book_id, member_id, stars, rated_on),
+            )
+            rating_id = cur.lastrowid
+            outcome = "created"
+        else:
+            rating_id = row["id"]
+            conn.execute(
+                "UPDATE ratings SET stars = ?, rated_on = ? WHERE id = ?",
+                (stars, rated_on, rating_id),
+            )
+            outcome = "updated"
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    return outcome, rating_id
 
 
 def add_loan(conn, book_id, member_id, loaned_on, due_on):
@@ -443,6 +510,7 @@ def delete_member(conn, member_id, ready_on=None, expires_on=None):
             _promote_oldest_waiting(conn, hold["book_id"], ready_on, expires_on)
         conn.execute("DELETE FROM holds WHERE member_id = ?", (member_id,))
         conn.execute("DELETE FROM loans WHERE member_id = ?", (member_id,))
+        conn.execute("DELETE FROM ratings WHERE member_id = ?", (member_id,))
         conn.execute("DELETE FROM members WHERE id = ?", (member_id,))
         conn.commit()
     except BaseException:
@@ -457,6 +525,7 @@ def delete_book(conn, book_id):
     try:
         conn.execute("DELETE FROM holds WHERE book_id = ?", (book_id,))
         conn.execute("DELETE FROM loans WHERE book_id = ?", (book_id,))
+        conn.execute("DELETE FROM ratings WHERE book_id = ?", (book_id,))
         conn.execute("DELETE FROM books WHERE id = ?", (book_id,))
         conn.commit()
     except BaseException:
