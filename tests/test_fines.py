@@ -143,6 +143,33 @@ class TestUnpaidFinesBlockNewLoans:
         response = create_loan(client, book["id"], member["id"])
         assert response.status_code == 201
 
+    def test_ready_hold_with_500_unpaid_cents_is_refused_hold_stays_ready(
+        self, client, monkeypatch
+    ):
+        today = [datetime.date(2026, 1, 10)]
+        monkeypatch.setattr(clock, "today", lambda: today[0])
+        book = add_book(client, copies=1)
+        member = add_member(client)
+        loan = create_loan(client, book["id"], member["id"], days=14).json()
+        assert client.post(
+            f"/books/{book['id']}/holds", json={"member_id": member["id"]}
+        ).status_code == 201
+        today[0] = datetime.date(2026, 2, 13)
+        assert client.post(f"/loans/{loan['id']}/return").status_code == 200
+        assert (
+            client.get(f"/members/{member['id']}").json()["unpaid_fines_cents"] == 500
+        )
+        assert client.get(f"/books/{book['id']}/holds").json()[0]["state"] == "ready"
+        response = create_loan(client, book["id"], member["id"])
+        assert response.status_code == 409
+        assert response.json() == {"detail": "member has unpaid fines"}
+        assert client.get("/loans", params={"open": "true"}).json() == []
+        loans = client.get("/loans", params={"member_id": member["id"]}).json()
+        assert len(loans) == 1
+        assert loans[0]["id"] == loan["id"]
+        assert loans[0]["returned_on"] == "2026-02-13"
+        assert client.get(f"/books/{book['id']}/holds").json()[0]["state"] == "ready"
+
 
 class TestPayFines:
     def test_unknown_member_is_404(self, client):
@@ -184,6 +211,21 @@ class TestPayFines:
         }
         member = client.get(f"/members/{member['id']}").json()
         assert member["unpaid_fines_cents"] == 0
+
+    def test_member_deleted_during_payment_is_404_not_500(self, client, monkeypatch):
+        from reading_list import db
+
+        member = add_member(client)
+        original_pay = db.pay_fines_for_member
+
+        def pay_and_delete(conn, member_id):
+            original_pay(conn, member_id)
+            db.delete_member(conn, member_id)
+
+        monkeypatch.setattr(db, "pay_fines_for_member", pay_and_delete)
+        response = client.post(f"/members/{member['id']}/fines/pay")
+        assert response.status_code == 404
+        assert response.json() == {"detail": "member not found"}
 
 
 class TestMigration:
