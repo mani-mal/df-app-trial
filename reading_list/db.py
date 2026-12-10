@@ -107,21 +107,27 @@ def _escape_like(text):
     return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+def _search_q(q):
+    if q is None:
+        return None
+    needle = q.strip()
+    return needle if needle else None
+
+
 def search_books(conn, q=None, author=None, limit=50, offset=0):
     clauses = []
     params = []
     if author is not None:
         clauses.append("casefold(author) = casefold(?)")
         params.append(author)
-    if q is not None:
-        needle = q.strip()
-        if needle:
-            pattern = "%" + _escape_like(needle.casefold()) + "%"
-            clauses.append(
-                "(casefold(title) LIKE ? ESCAPE '\\' "
-                "OR casefold(author) LIKE ? ESCAPE '\\')"
-            )
-            params.extend([pattern, pattern])
+    needle = _search_q(q)
+    if needle is not None:
+        pattern = "%" + _escape_like(needle.casefold()) + "%"
+        clauses.append(
+            "(casefold(title) LIKE ? ESCAPE '\\' "
+            "OR casefold(author) LIKE ? ESCAPE '\\')"
+        )
+        params.extend([pattern, pattern])
     where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
     total = conn.execute(f"SELECT COUNT(*) FROM books{where}", params).fetchone()[0]
     rows = conn.execute(
@@ -161,9 +167,10 @@ def list_members(conn):
 
 
 def search_members(conn, q=None):
-    if q is None:
+    needle = _search_q(q)
+    if needle is None:
         return list_members(conn)
-    pattern = "%" + _escape_like(q.casefold()) + "%"
+    pattern = "%" + _escape_like(needle.casefold()) + "%"
     rows = conn.execute(
         "SELECT * FROM members "
         "WHERE casefold(name) LIKE ? ESCAPE '\\' "
@@ -423,27 +430,9 @@ def count_ready_holds_for_book(conn, book_id):
     return row[0]
 
 
-def count_available_copies(conn, book_id, today_iso):
-    if isinstance(book_id, (list, tuple, set)):
-        book_ids = list(book_id)
-        if not book_ids:
-            return {}
-        placeholders = ",".join("?" for _ in book_ids)
-        rows = conn.execute(
-            "SELECT b.id, b.copies - "
-            "(SELECT COUNT(*) FROM loans l WHERE l.book_id = b.id AND l.returned_on IS NULL) - "
-            "(SELECT COUNT(*) FROM holds h WHERE h.book_id = b.id AND h.state = 'ready' "
-            f"AND NOT ({_STALE_READY_HOLD})) - "
-            "MIN("
-            f"(SELECT COUNT(*) FROM holds h2 WHERE h2.book_id = b.id AND h2.state = 'ready' "
-            f"AND ({_STALE_READY_HOLD})), "
-            "(SELECT COUNT(*) FROM holds h3 WHERE h3.book_id = b.id AND h3.state = 'waiting')"
-            f") FROM books b WHERE b.id IN ({placeholders})",
-            [today_iso, today_iso] + book_ids,
-        ).fetchall()
-        return {row[0]: row[1] for row in rows}
-    row = conn.execute(
-        "SELECT b.copies - "
+def _available_expressions_sql():
+    return (
+        "SELECT b.id, b.copies - "
         "(SELECT COUNT(*) FROM loans l WHERE l.book_id = b.id AND l.returned_on IS NULL) - "
         "(SELECT COUNT(*) FROM holds h WHERE h.book_id = b.id AND h.state = 'ready' "
         f"AND NOT ({_STALE_READY_HOLD})) - "
@@ -451,10 +440,23 @@ def count_available_copies(conn, book_id, today_iso):
         f"(SELECT COUNT(*) FROM holds h2 WHERE h2.book_id = b.id AND h2.state = 'ready' "
         f"AND ({_STALE_READY_HOLD})), "
         "(SELECT COUNT(*) FROM holds h3 WHERE h3.book_id = b.id AND h3.state = 'waiting')"
-        ") FROM books b WHERE b.id = ?",
-        (today_iso, today_iso, book_id),
-    ).fetchone()
-    return row[0] if row is not None else None
+        ") FROM books b"
+    )
+
+
+def count_available_copies(conn, book_id, today_iso):
+    if isinstance(book_id, (list, tuple, set)):
+        book_ids = list(book_id)
+        if not book_ids:
+            return {}
+        placeholders = ",".join("?" for _ in book_ids)
+        rows = conn.execute(
+            _available_expressions_sql()
+            + f" WHERE b.id IN ({placeholders})",
+            [today_iso, today_iso] + book_ids,
+        ).fetchall()
+        return {row[0]: row[1] for row in rows}
+    return count_available_copies(conn, [book_id], today_iso).get(book_id)
 
 
 def _promote_oldest_waiting(conn, book_id, ready_on, expires_on):
