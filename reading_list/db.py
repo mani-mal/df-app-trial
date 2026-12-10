@@ -1,5 +1,6 @@
 import sqlite3
 from datetime import date
+from decimal import Decimal, ROUND_HALF_UP
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS books (
@@ -63,32 +64,6 @@ def connect(path: str, check_same_thread: bool = True, uri: bool = False) -> sql
         conn.execute("ALTER TABLE loans ADD COLUMN fine_cents INTEGER")
     if "fine_paid" not in loan_columns:
         conn.execute("ALTER TABLE loans ADD COLUMN fine_paid INTEGER NOT NULL DEFAULT 0")
-    table_names = {
-        row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
-    }
-    if "holds" not in table_names:
-        conn.execute(
-            "CREATE TABLE holds ("
-            " id INTEGER PRIMARY KEY,"
-            " book_id INTEGER NOT NULL,"
-            " member_id INTEGER NOT NULL,"
-            " placed_on TEXT NOT NULL,"
-            " ready_on TEXT NULL,"
-            " expires_on TEXT NULL,"
-            " state TEXT NOT NULL CHECK (state IN ('waiting','ready','fulfilled','cancelled','expired'))"
-            ")"
-        )
-    if "ratings" not in table_names:
-        conn.execute(
-            "CREATE TABLE ratings ("
-            " id INTEGER PRIMARY KEY,"
-            " book_id INTEGER NOT NULL REFERENCES books(id),"
-            " member_id INTEGER NOT NULL REFERENCES members(id),"
-            " stars INTEGER NOT NULL CHECK (stars BETWEEN 1 AND 5),"
-            " rated_on TEXT NOT NULL,"
-            " UNIQUE (book_id, member_id)"
-            ")"
-        )
     conn.commit()
     return conn
 
@@ -159,28 +134,36 @@ def list_members(conn):
     return [dict(row) for row in rows]
 
 
+def _round_rating(average):
+    return float(Decimal(average).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
+
+
 def rating_stats(conn, book_id):
     row = conn.execute(
         "SELECT COUNT(*), AVG(stars) FROM ratings WHERE book_id = ?", (book_id,)
     ).fetchone()
     count = row[0]
     average = row[1]
-    return (round(average, 1) if average is not None else None), count
+    return (_round_rating(average) if average is not None else None), count
 
 
-def member_returned_book(conn, book_id, member_id):
-    row = conn.execute(
-        "SELECT 1 FROM loans WHERE book_id = ? AND member_id = ? "
-        "AND returned_on IS NOT NULL LIMIT 1",
-        (book_id, member_id),
-    ).fetchone()
-    return row is not None
-
-
-def upsert_rating(conn, book_id, member_id, stars, rated_on):
+def set_rating(conn, book_id, member_id, stars, rated_on):
     conn.rollback()
     conn.execute("BEGIN IMMEDIATE")
     try:
+        if get_book(conn, book_id) is None:
+            conn.rollback()
+            return "no_book"
+        if get_member(conn, member_id) is None:
+            conn.rollback()
+            return "no_member"
+        if conn.execute(
+            "SELECT 1 FROM loans WHERE book_id = ? AND member_id = ? "
+            "AND returned_on IS NOT NULL LIMIT 1",
+            (book_id, member_id),
+        ).fetchone() is None:
+            conn.rollback()
+            return "not_read"
         row = conn.execute(
             "SELECT id FROM ratings WHERE book_id = ? AND member_id = ?",
             (book_id, member_id),
