@@ -1,11 +1,10 @@
 """Load the sample data from tests/fixtures/ into a reading list database."""
 
 import json
-import os
 import sys
 from pathlib import Path
 
-from reading_list import db
+from reading_list import config, db
 
 FIXTURES_DIR = Path(__file__).resolve().parent.parent / "tests" / "fixtures"
 
@@ -62,10 +61,7 @@ def seed(db_path: str = "reading_list.db", fixtures_dir: Path = FIXTURES_DIR):
 
 
 def main() -> None:
-    if len(sys.argv) > 1:
-        db_path = sys.argv[1]
-    else:
-        db_path = os.environ.get("READING_LIST_DB", "reading_list.db")
+    db_path = config.db_path(sys.argv[1] if len(sys.argv) > 1 else None)
     summary = seed(db_path)
     print(
         "added {books_added} books and {members_added} members to {path}".format(
