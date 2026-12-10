@@ -79,15 +79,16 @@ curl -s -X POST http://127.0.0.1:8000/books \
 
 ### `GET /books`
 
-List books ordered by title, each with an `available` count. Query params: `author`
-(exact match, case-insensitive), `limit` (default 50, max 100), `offset`.
+List books ordered by title, each with an `available` count, a `rating` and a
+`ratings` count. Query params: `author` (exact match, case-insensitive), `limit`
+(default 50, max 100), `offset`.
 
 ```bash
 curl -s 'http://127.0.0.1:8000/books?author=herbert'
 ```
 
 ```json
-[{"id": 1, "title": "Dune", "author": "Frank Herbert", "isbn": null, "copies": 2, "available": 2}]
+[{"id": 1, "title": "Dune", "author": "Frank Herbert", "isbn": null, "copies": 2, "available": 2, "rating": null, "ratings": 0}]
 ```
 
 ### `GET /books/{book_id}`
@@ -97,10 +98,33 @@ curl -s http://127.0.0.1:8000/books/1
 ```
 
 ```json
-{"id": 1, "title": "Dune", "author": "Frank Herbert", "isbn": null, "copies": 2, "available": 2}
+{"id": 1, "title": "Dune", "author": "Frank Herbert", "isbn": null, "copies": 2, "available": 2, "rating": 4.5, "ratings": 2}
 ```
 
 Unknown id: `404`.
+
+`rating` is the average of the book's ratings rounded to one decimal (`null` while
+there are no ratings); `ratings` is how many members have rated the book.
+
+### `POST /books/{book_id}/ratings`
+
+Rate a book. `member_id` is required and `stars` is required, an integer from 1 to 5.
+The member may rate the book only after returning a loan of it; otherwise `409` with
+`"member has not read this book"` and nothing is stored. `404` for an unknown book or
+member, `422` for `stars` outside 1 to 5. The first rating answers `201`; rating the
+same book again replaces the member's earlier rating and answers `200`.
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/books/1/ratings \
+  -H 'Content-Type: application/json' \
+  -d '{"member_id": 1, "stars": 4}'
+```
+
+```json
+{"id": 1, "book_id": 1, "member_id": 1, "stars": 4, "rated_on": "2026-01-10"}
+```
+
+(`HTTP/1.1 201 Created`; `HTTP/1.1 200 OK` when the rating replaced an earlier one)
 
 ### `PATCH /books/{book_id}`
 
@@ -119,8 +143,8 @@ curl -s -X PATCH http://127.0.0.1:8000/books/1 \
 
 ### `DELETE /books/{book_id}`
 
-`409` while the book has open loans, then `204`. The book's holds are deleted in the
-same transaction.
+`409` while the book has open loans, then `204`. The book's holds and ratings are
+deleted in the same transaction.
 
 ```bash
 curl -s -o /dev/null -w '%{http_code}' -X DELETE http://127.0.0.1:8000/books/1
@@ -191,7 +215,7 @@ curl -s -X PATCH http://127.0.0.1:8000/members/1 \
 
 `409` while the member has open loans, then `204`. Each of the member's ready holds
 passes its copy on to the next waiting hold of that book (as cancelling does), then all
-the member's holds are deleted, in the same transaction.
+the member's holds and ratings are deleted, in the same transaction.
 
 ### Fines
 

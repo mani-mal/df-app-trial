@@ -161,6 +161,8 @@ class TestListBooks:
             "isbn": "9780441172719",
             "copies": 2,
             "available": 2,
+            "rating": None,
+            "ratings": 0,
         }]
 
     def test_author_filter_case_insensitive_exact_match(self, client):
@@ -270,6 +272,8 @@ class TestGetBook:
             "isbn": "9780441172719",
             "copies": 2,
             "available": 2,
+            "rating": None,
+            "ratings": 0,
         }
 
     def test_unknown_id_is_404(self, client):
@@ -295,6 +299,8 @@ class TestPatchBook:
             "isbn": None,
             "copies": 1,
             "available": 1,
+            "rating": None,
+            "ratings": 0,
         }
 
     def test_update_author_isbn_and_copies(self, client):
@@ -311,6 +317,8 @@ class TestPatchBook:
             "isbn": "222",
             "copies": 5,
             "available": 5,
+            "rating": None,
+            "ratings": 0,
         }
 
     def test_update_to_own_isbn_is_not_a_conflict(self, client):
@@ -368,6 +376,8 @@ class TestPatchBook:
             "isbn": "978111222333",
             "copies": 1,
             "available": 1,
+            "rating": None,
+            "ratings": 0,
         }
         assert client.get(f"/books/{second['id']}").json()["isbn"] is None
         assert len(client.get("/books").json()) == 3
@@ -439,6 +449,8 @@ class TestPatchBook:
             "isbn": "111",
             "copies": 1,
             "available": 1,
+            "rating": None,
+            "ratings": 0,
         }
 
 

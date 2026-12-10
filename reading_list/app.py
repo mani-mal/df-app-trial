@@ -70,6 +70,13 @@ class HoldCreate(BaseModel):
     member_id: int
 
 
+class RatingCreate(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    member_id: int
+    stars: int = Field(ge=1, le=5, strict=True)
+
+
 class _ApiError(Exception):
     def __init__(self, status_code: int, message: str):
         super().__init__(status_code, message)
@@ -201,6 +208,12 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
     def _available_copies(conn, book_id):
         return db.count_available_copies(conn, book_id, clock.today().isoformat())
 
+    def _book_view(conn, book):
+        view = dict(book)
+        view["available"] = _available_copies(conn, book["id"])
+        view["rating"], view["ratings"] = db.rating_stats(conn, book["id"])
+        return view
+
     def _require_member_or_404(conn, member_id):
         member = db.get_member(conn, member_id)
         if member is None:
@@ -244,9 +257,7 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
                 needle = author.lower()
                 books = [book for book in books if book["author"].lower() == needle]
             page = books[offset : offset + limit]
-            for book in page:
-                book["available"] = _available_copies(conn, book["id"])
-            return page
+            return [_book_view(conn, book) for book in page]
 
         return _retry_on_locked(conn, read)
 
@@ -256,8 +267,7 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
             book = db.get_book(conn, book_id)
             if book is None:
                 raise _ApiError(404, "book not found")
-            book["available"] = _available_copies(conn, book_id)
-            return book
+            return _book_view(conn, book)
 
         return _retry_on_locked(conn, read)
 
@@ -308,6 +318,7 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
                     409, "cannot lower copies below open loans and ready holds"
                 )
             result["available"] = _available_copies(conn, book_id)
+            result["rating"], result["ratings"] = db.rating_stats(conn, book_id)
             return result
 
         try:
@@ -561,6 +572,35 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
             conn,
             lambda: _hold_view(db.get_hold(conn, hold_id), position=position),
         )
+
+    @app.post("/books/{book_id}/ratings")
+    def create_rating(book_id: int, payload: RatingCreate, conn=Depends(request_db)):
+        today = clock.today()
+
+        def rate():
+            _require_book_or_404(conn, book_id)
+            _require_member_or_404(conn, payload.member_id)
+            if not db.member_returned_book(conn, book_id, payload.member_id):
+                raise _ApiError(409, "member has not read this book")
+            return db.upsert_rating(
+                conn,
+                book_id,
+                payload.member_id,
+                payload.stars,
+                today.isoformat(),
+            )
+
+        outcome, rating_id = _retry_on_locked(conn, rate)
+        response = {
+            "id": rating_id,
+            "book_id": book_id,
+            "member_id": payload.member_id,
+            "stars": payload.stars,
+            "rated_on": today.isoformat(),
+        }
+        if outcome == "updated":
+            return JSONResponse(status_code=200, content=response)
+        return JSONResponse(status_code=201, content=response)
 
     @app.delete("/holds/{hold_id}", status_code=204)
     def cancel_hold(hold_id: int, conn=Depends(request_db)):
