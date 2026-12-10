@@ -1,4 +1,5 @@
 import sqlite3
+from datetime import date
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS books (
@@ -20,7 +21,9 @@ CREATE TABLE IF NOT EXISTS loans (
     loaned_on TEXT NOT NULL,
     due_on TEXT NOT NULL,
     returned_on TEXT,
-    renewals INTEGER NOT NULL DEFAULT 0
+    renewals INTEGER NOT NULL DEFAULT 0,
+    fine_cents INTEGER,
+    fine_paid INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS holds (
     id INTEGER PRIMARY KEY,
@@ -46,6 +49,10 @@ def connect(path: str, check_same_thread: bool = True, uri: bool = False) -> sql
     loan_columns = {row[1] for row in conn.execute("PRAGMA table_info(loans)")}
     if "renewals" not in loan_columns:
         conn.execute("ALTER TABLE loans ADD COLUMN renewals INTEGER NOT NULL DEFAULT 0")
+    if "fine_cents" not in loan_columns:
+        conn.execute("ALTER TABLE loans ADD COLUMN fine_cents INTEGER")
+    if "fine_paid" not in loan_columns:
+        conn.execute("ALTER TABLE loans ADD COLUMN fine_paid INTEGER NOT NULL DEFAULT 0")
     table_names = {
         row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
     }
@@ -200,6 +207,33 @@ def count_overdue_open_loans_for_member(conn, member_id, today_iso):
         (member_id, today_iso),
     ).fetchone()
     return row[0]
+
+
+def sum_unpaid_fines_for_member(conn, member_id):
+    row = conn.execute(
+        "SELECT COALESCE(SUM(fine_cents), 0) FROM loans "
+        "WHERE member_id = ? AND fine_cents IS NOT NULL AND fine_cents > 0 "
+        "AND fine_paid = 0",
+        (member_id,),
+    ).fetchone()
+    return row[0]
+
+
+def pay_fines_for_member(conn, member_id):
+    conn.rollback()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute(
+            "UPDATE loans SET fine_paid = 1 "
+            "WHERE member_id = ? AND fine_cents IS NOT NULL AND fine_cents > 0 "
+            "AND fine_paid = 0",
+            (member_id,),
+        )
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    return None
 
 
 def renew_loan(conn, loan_id, days, today_iso):
@@ -534,6 +568,15 @@ def borrow_copy(
             if overdue > 0:
                 conn.commit()
                 return "overdue"
+            unpaid_fines = conn.execute(
+                "SELECT COALESCE(SUM(fine_cents), 0) FROM loans "
+                "WHERE member_id = ? AND fine_cents IS NOT NULL AND fine_cents > 0 "
+                "AND fine_paid = 0",
+                (member_id,),
+            ).fetchone()[0]
+            if unpaid_fines >= 500:
+                conn.commit()
+                return "unpaid_fines"
             cur = conn.execute(
                 "INSERT INTO loans (book_id, member_id, loaned_on, due_on) "
                 "VALUES (?, ?, ?, ?)",
@@ -578,8 +621,15 @@ def return_loan(conn, loan_id, returned_on, today_iso=None, ready_expires_on=Non
         if row is None:
             conn.rollback()
             return False
+        due_on = conn.execute(
+            "SELECT due_on FROM loans WHERE id = ?", (loan_id,)
+        ).fetchone()["due_on"]
+        days_late = max(
+            0, (date.fromisoformat(returned_on) - date.fromisoformat(due_on)).days
+        )
         conn.execute(
-            "UPDATE loans SET returned_on = ? WHERE id = ?", (returned_on, loan_id)
+            "UPDATE loans SET returned_on = ?, fine_cents = ?, fine_paid = 0 WHERE id = ?",
+            (returned_on, days_late * 25, loan_id),
         )
         if today_iso is not None:
             _expire_stale_ready_holds(conn, row["book_id"], today_iso, ready_expires_on)

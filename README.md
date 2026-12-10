@@ -161,12 +161,14 @@ curl -s 'http://127.0.0.1:8000/members?q=ada'
 
 ### `GET /members/{member_id}`
 
+`unpaid_fines_cents` is the sum of the member's fines that are not paid yet.
+
 ```bash
 curl -s http://127.0.0.1:8000/members/1
 ```
 
 ```json
-{"id": 1, "name": "Ada Lovelace", "email": "ada@example.com"}
+{"id": 1, "name": "Ada Lovelace", "email": "ada@example.com", "unpaid_fines_cents": 0}
 ```
 
 Unknown id: `404`.
@@ -191,6 +193,27 @@ curl -s -X PATCH http://127.0.0.1:8000/members/1 \
 passes its copy on to the next waiting hold of that book (as cancelling does), then all
 the member's holds are deleted, in the same transaction.
 
+### Fines
+
+Returning a loan after its due date fines it 25 cents per whole day late, stored on the
+loan as `fine_cents` (0 when returned on time, while the loan is open `fine_cents` is
+null). A member's `GET` response shows the unpaid total in `unpaid_fines_cents`. A
+member whose unpaid fines reach 500 cents is refused new loans (`409` with `"member
+has unpaid fines"`) until they are paid.
+
+### `POST /members/{member_id}/fines/pay`
+
+Marks all of the member's unpaid fines as paid. `404` for an unknown member, otherwise
+`200` with the member (`unpaid_fines_cents` 0).
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/members/1/fines/pay
+```
+
+```json
+{"id": 1, "name": "Ada Lovelace", "email": "ada@example.com", "unpaid_fines_cents": 0}
+```
+
 ```bash
 curl -s -o /dev/null -w '%{http_code}' -X DELETE http://127.0.0.1:8000/members/1
 ```
@@ -204,7 +227,8 @@ curl -s -o /dev/null -w '%{http_code}' -X DELETE http://127.0.0.1:8000/members/1
 Borrow a copy. `days` (1–60) defaults to 14. `404` for an unknown book or member, `409`
 with `"no copies available"` when every copy is out (checked and inserted atomically, so
 concurrent borrows cannot lend more copies than exist), `409` with `"member has overdue
-loans"` when the member is already overdue.
+loans"` when the member is already overdue, and `409` with `"member has unpaid fines"`
+when the member's unpaid fines total 500 cents or more. A refused borrow changes nothing.
 
 ```bash
 curl -s -X POST http://127.0.0.1:8000/loans \
