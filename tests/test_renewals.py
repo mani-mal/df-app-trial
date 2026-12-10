@@ -301,7 +301,7 @@ class TestMemberLoanHistory:
         monkeypatch.setattr(clock, "today", lambda: datetime.date(2026, 1, 10))
         book = add_book(client, copies=2)
         ada = add_member(client)
-        open_loan = create_loan(client, book["id"], ada["id"])
+        create_loan(client, book["id"], ada["id"])
         returned_loan = create_loan(client, book["id"], ada["id"])
         assert client.post(f"/loans/{returned_loan['id']}/return").status_code == 200
         response = client.get(

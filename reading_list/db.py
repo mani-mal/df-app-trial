@@ -1,6 +1,6 @@
 import sqlite3
 from datetime import date
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import ROUND_HALF_UP, Decimal
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS books (
