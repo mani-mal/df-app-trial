@@ -202,6 +202,25 @@ class TestPopularOrderingAndLimit:
             (zeta["id"], "Zeta", 1),
         ]
 
+    def test_same_title_and_loans_list_by_id_ascending(self, client, monkeypatch):
+        first = add_book(client, title="Twin Peaks")
+        second = add_book(client, title="Twin Peaks")
+        assert first["id"] < second["id"]
+        ada = add_member(client, email="ada@example.com")
+        bob = add_member(client, name="Bob", email="bob@example.com")
+        loan_and_return(client, monkeypatch, first["id"], ada["id"], TODAY)
+        loan_and_return(client, monkeypatch, second["id"], bob["id"], TODAY)
+        monkeypatch.setattr(clock, "today", lambda: TODAY)
+        response = client.get("/reports/popular")
+        assert response.status_code == 200
+        assert [
+            (entry["book_id"], entry["title"], entry["loans"])
+            for entry in response.json()
+        ] == [
+            (first["id"], "Twin Peaks", 1),
+            (second["id"], "Twin Peaks", 1),
+        ]
+
     def test_limit_caps_the_list(self, client, monkeypatch):
         books = [add_book(client, title=title) for title in ("A", "B", "C", "D", "E")]
         members = [
