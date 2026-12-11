@@ -181,16 +181,18 @@ class TestImportBooks:
         assert book["copies"] == 2
 
     @pytest.mark.parametrize(
-        "copies",
+        "copies, detail",
         [
-            "99999999999999999999",
-            "1_0",
-            "+3",
-            " 3",
-            "\uFF15",  # full-width five
+            ("99999999999999999999", "copies must be from 1 to 1000000"),
+            ("1_0", "copies must be an int >= 1"),
+            ("+3", "copies must be an int >= 1"),
+            (" 3", "copies must be an int >= 1"),
+            ("\uFF15", "copies must be an int >= 1"),  # full-width five
         ],
     )
-    def test_bad_copies_values_are_row_errors_and_import_nothing(self, client, copies):
+    def test_bad_copies_values_are_row_errors_and_import_nothing(
+        self, client, copies, detail
+    ):
         add_book(client)
         response = import_csv(
             client, f"{CSV_HEADERS}Dune,Frank Herbert,,{copies}\n"
@@ -198,7 +200,7 @@ class TestImportBooks:
         assert response.status_code == 422
         assert response.json() == {
             "detail": "invalid rows",
-            "errors": [{"row": 1, "detail": "copies must be an int >= 1"}],
+            "errors": [{"row": 1, "detail": detail}],
         }
         assert client.get("/books").json() == [
             {"id": 1, "title": "Dune", "author": "Frank Herbert", "isbn": None,
@@ -212,6 +214,35 @@ class TestImportBooks:
         assert response.status_code == 201
         book = client.get(f"/books/{response.json()['ids'][0]}").json()
         assert book["copies"] == 1000000
+
+    @pytest.mark.parametrize(
+        "copies",
+        ["1" + "9" * 4300, "9" * 10000],
+        ids=["4301-digits", "10000-digits"],
+    )
+    def test_long_copies_values_are_row_errors_and_import_nothing(self, client, copies):
+        assert len(copies) > 7
+        add_book(client)
+        response = import_csv(
+            client, f"{CSV_HEADERS}Dune,Frank Herbert,,{copies}\n"
+        )
+        assert response.status_code == 422
+        assert response.json() == {
+            "detail": "invalid rows",
+            "errors": [{"row": 1, "detail": "copies must be from 1 to 1000000"}],
+        }
+        assert client.get("/books").json() == [
+            {"id": 1, "title": "Dune", "author": "Frank Herbert", "isbn": None,
+             "copies": 1, "available": 1, "rating": None, "ratings": 0}
+        ]
+
+    def test_copies_with_leading_zeros_up_to_seven_characters_is_accepted(self, client):
+        response = import_csv(
+            client, CSV_HEADERS + "Dune,Frank Herbert,,0001000\n"
+        )
+        assert response.status_code == 201
+        book = client.get(f"/books/{response.json()['ids'][0]}").json()
+        assert book["copies"] == 1000
 
     def test_isbn_inserted_after_precheck_is_422(self, client, monkeypatch):
         from reading_list import db
