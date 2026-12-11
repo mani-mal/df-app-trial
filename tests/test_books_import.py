@@ -140,8 +140,8 @@ class TestImportBooks:
             "detail": "invalid rows",
             "errors": [
                 {"row": 1, "detail": "title must not be blank"},
-                {"row": 2, "detail": "copies must be an int >= 1"},
-                {"row": 3, "detail": "copies must be an int >= 1"},
+                {"row": 2, "detail": "copies must be from 1 to 1000000"},
+                {"row": 3, "detail": "copies must be from 1 to 1000000"},
                 {"row": 4, "detail": "isbn already exists"},
             ],
         }
@@ -184,10 +184,10 @@ class TestImportBooks:
         "copies, detail",
         [
             ("99999999999999999999", "copies must be from 1 to 1000000"),
-            ("1_0", "copies must be an int >= 1"),
-            ("+3", "copies must be an int >= 1"),
-            (" 3", "copies must be an int >= 1"),
-            ("\uFF15", "copies must be an int >= 1"),  # full-width five
+            ("1_0", "copies must be from 1 to 1000000"),
+            ("+3", "copies must be from 1 to 1000000"),
+            (" 3", "copies must be from 1 to 1000000"),
+            ("\uFF15", "copies must be from 1 to 1000000"),  # full-width five
         ],
     )
     def test_bad_copies_values_are_row_errors_and_import_nothing(
@@ -214,6 +214,39 @@ class TestImportBooks:
         assert response.status_code == 201
         book = client.get(f"/books/{response.json()['ids'][0]}").json()
         assert book["copies"] == 1000000
+
+    def test_copies_of_eight_digits_with_leading_zeros_is_imported_as_five(
+        self, client
+    ):
+        response = import_csv(
+            client, CSV_HEADERS + "Dune,Frank Herbert,,00000005\n"
+        )
+        assert response.status_code == 201
+        book = client.get(f"/books/{response.json()['ids'][0]}").json()
+        assert book["copies"] == 5
+        assert book["available"] == 5
+
+    @pytest.mark.parametrize(
+        "copies",
+        ["0", "9999999", "1000001", "9" * 4301],
+        ids=["zero", "seven nines", "one over the cap", "4301 digits"],
+    )
+    def test_copies_out_of_the_import_range_answer_422_and_import_nothing(
+        self, client, copies
+    ):
+        add_book(client)
+        response = import_csv(
+            client, f"{CSV_HEADERS}Dune,Frank Herbert,,{copies}\n"
+        )
+        assert response.status_code == 422
+        assert response.json() == {
+            "detail": "invalid rows",
+            "errors": [{"row": 1, "detail": "copies must be from 1 to 1000000"}],
+        }
+        assert client.get("/books").json() == [
+            {"id": 1, "title": "Dune", "author": "Frank Herbert", "isbn": None,
+             "copies": 1, "available": 1, "rating": None, "ratings": 0}
+        ]
 
     @pytest.mark.parametrize(
         "copies",
