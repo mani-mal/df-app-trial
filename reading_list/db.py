@@ -319,6 +319,20 @@ def list_overdue_open_loans(conn, today_iso):
     return [dict(row) for row in rows]
 
 
+def list_due_soon_open_loans(conn, today_iso, until_iso):
+    rows = conn.execute(
+        "SELECT loans.id AS loan_id, loans.book_id, books.title, loans.member_id, "
+        "members.name, members.email, loans.due_on "
+        "FROM loans "
+        "JOIN books ON books.id = loans.book_id "
+        "JOIN members ON members.id = loans.member_id "
+        "WHERE loans.returned_on IS NULL AND loans.due_on >= ? AND loans.due_on <= ? "
+        "ORDER BY loans.due_on, loans.id",
+        (today_iso, until_iso),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
 def popular_books(conn, since_iso, limit):
     rows = conn.execute(
         "SELECT loans.book_id AS book_id, books.title, books.author, "
