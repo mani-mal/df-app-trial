@@ -214,6 +214,23 @@ curl -s http://127.0.0.1:8000/members/1
 
 Unknown id: `404`.
 
+### `GET /members/{member_id}/summary`
+
+A member's summary: `loans_total` counts every loan of the member, `loans_open` the
+loans not returned yet, `loans_overdue` the open loans whose `due_on` is before today,
+`unpaid_fines_cents` exactly as `GET /members/{member_id}` gives it, `holds_waiting`
+and `holds_ready` the member's holds in those states (a ready hold past its
+`expires_on` is not counted as ready), and `ratings` the number of books the member
+has rated. Unknown id: `404` with `{"detail": "member not found"}`.
+
+```bash
+curl -s http://127.0.0.1:8000/members/1/summary
+```
+
+```json
+{"member_id": 1, "name": "Ada Lovelace", "loans_total": 3, "loans_open": 1, "loans_overdue": 1, "unpaid_fines_cents": 75, "holds_waiting": 0, "holds_ready": 1, "ratings": 2}
+```
+
 ### `PATCH /members/{member_id}`
 
 Update `name` and/or `email`.
