@@ -691,6 +691,9 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
         min_days: Optional[int] = Query(None, ge=1),
         conn=Depends(request_db),
     ):
+        if format is not None and format != "csv":
+            raise _ApiError(422, "format must be csv")
+
         def read():
             today = clock.today()
             rows = db.list_overdue_open_loans(conn, today.isoformat())
@@ -751,6 +754,9 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
         format: Optional[str] = Query(None),
         conn=Depends(request_db),
     ):
+        if format is not None and format != "csv":
+            raise _ApiError(422, "format must be csv")
+
         def read():
             today = clock.today()
             rows = db.list_due_soon_open_loans(
