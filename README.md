@@ -426,7 +426,7 @@ curl -s http://127.0.0.1:8000/reports/overdue
 [{"loan_id": 1, "book_id": 1, "title": "Dune", "member_id": 1, "name": "Ada", "email": "ada@example.com", "due_on": "2026-01-24", "days_overdue": 3}]
 ```
 
- ```bash
+```bash
 curl -s 'http://127.0.0.1:8000/reports/overdue?format=csv'
 ```
 
