@@ -98,6 +98,49 @@ def add_book(conn, title, author, isbn=None, copies=1):
     return cur.lastrowid
 
 
+def add_books(conn, books):
+    conn.rollback()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        book_ids = []
+        for book in books:
+            title = str(book["title"]).strip()
+            if not title:
+                raise ValueError("title must not be blank")
+            author = str(book["author"]).strip()
+            if not author:
+                raise ValueError("author must not be blank")
+            copies = book["copies"]
+            if isinstance(copies, bool) or not isinstance(copies, int) or copies < 1:
+                raise ValueError("copies must be an int >= 1")
+            isbn = book["isbn"]
+            if isbn is not None:
+                isbn = str(isbn).strip()
+                if not isbn:
+                    isbn = None
+            if isbn is not None:
+                row = conn.execute(
+                    "SELECT 1 FROM books WHERE isbn IS ?", (isbn,)
+                ).fetchone()
+                if row is not None:
+                    raise ValueError("isbn already exists")
+            cur = conn.execute(
+                "INSERT INTO books (title, author, isbn, copies) VALUES (?, ?, ?, ?)",
+                (title, author, isbn, copies),
+            )
+            book_ids.append(cur.lastrowid)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    return book_ids
+
+
+def list_isbns(conn):
+    rows = conn.execute("SELECT isbn FROM books WHERE isbn IS NOT NULL").fetchall()
+    return [row[0] for row in rows]
+
+
 def get_book(conn, book_id):
     row = conn.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
     return dict(row) if row is not None else None

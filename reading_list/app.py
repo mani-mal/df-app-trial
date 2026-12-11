@@ -1,3 +1,5 @@
+import csv
+import io
 import sqlite3
 import time
 import uuid
@@ -6,7 +8,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Optional
 
-from fastapi import Depends, FastAPI, Query
+from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
@@ -258,6 +260,70 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
         except ValueError as exc:
             raise _value_error_to_api_error(exc)
         return _retry_on_locked(conn, lambda: db.get_book(conn, book_id))
+
+    @app.post("/books/import", status_code=201)
+    async def import_books(request: Request, conn=Depends(request_db)):
+        body = await request.body()
+        if len(body) > 1024 * 1024:
+            raise _ApiError(422, "body must not exceed 1 MiB")
+        try:
+            text = body.decode("utf-8")
+        except UnicodeDecodeError:
+            raise _ApiError(422, "body must be UTF-8")
+        try:
+            rows = list(csv.reader(io.StringIO(text)))
+        except csv.Error:
+            raise _ApiError(422, "body must be CSV")
+        if not rows or rows[0] != ["title", "author", "isbn", "copies"]:
+            raise _ApiError(422, "header must be title,author,isbn,copies")
+        data_rows = rows[1:]
+        books = []
+        seen_isbns = set(_retry_on_locked(conn, lambda: db.list_isbns(conn)))
+        errors = []
+        for number, row in enumerate(data_rows, start=1):
+            if len(row) != 4:
+                errors.append({"row": number, "detail": "expected 4 fields"})
+                continue
+            title, author, isbn, copies = row
+            error = None
+            copies_int = 1
+            if not title.strip():
+                error = "title must not be blank"
+            elif not author.strip():
+                error = "author must not be blank"
+            else:
+                copies_value = copies.strip()
+                if copies_value != "":
+                    try:
+                        copies_int = int(copies_value)
+                    except ValueError:
+                        copies_int = 0
+                    if copies_int < 1:
+                        error = "copies must be an int >= 1"
+            if error is None:
+                isbn_value = isbn.strip()
+                if isbn_value != "":
+                    if isbn_value in seen_isbns:
+                        error = "isbn already exists"
+                    else:
+                        seen_isbns.add(isbn_value)
+            if error is not None:
+                errors.append({"row": number, "detail": error})
+            else:
+                books.append(
+                    {
+                        "title": title,
+                        "author": author,
+                        "isbn": isbn_value if isbn_value != "" else None,
+                        "copies": copies_int,
+                    }
+                )
+        if errors:
+            return JSONResponse(
+                status_code=422, content={"detail": "invalid rows", "errors": errors}
+            )
+        book_ids = _retry_on_locked(conn, lambda: db.add_books(conn, books))
+        return {"imported": len(book_ids), "ids": book_ids}
 
     @app.get("/books")
     def list_books(
