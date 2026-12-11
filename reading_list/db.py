@@ -367,6 +367,38 @@ def sum_unpaid_fines_for_member(conn, member_id):
     return row[0]
 
 
+def member_summary_counts(conn, member_id, today_iso):
+    loans = conn.execute(
+        "SELECT COUNT(*), "
+        "COALESCE(SUM(CASE WHEN returned_on IS NULL THEN 1 ELSE 0 END), 0), "
+        "COALESCE(SUM(CASE WHEN returned_on IS NULL AND due_on < ? THEN 1 ELSE 0 END), 0), "
+        "COALESCE(SUM(CASE WHEN fine_cents IS NOT NULL AND fine_cents > 0 "
+        "AND fine_paid = 0 THEN fine_cents ELSE 0 END), 0) "
+        "FROM loans WHERE member_id = ?",
+        (today_iso, member_id),
+    ).fetchone()
+    holds = conn.execute(
+        "SELECT "
+        "COALESCE(SUM(CASE WHEN state = 'waiting' THEN 1 ELSE 0 END), 0), "
+        "COALESCE(SUM(CASE WHEN state = 'ready' "
+        f"AND NOT ({_STALE_READY_HOLD}) THEN 1 ELSE 0 END), 0) "
+        "FROM holds WHERE member_id = ?",
+        (today_iso, member_id),
+    ).fetchone()
+    ratings = conn.execute(
+        "SELECT COUNT(*) FROM ratings WHERE member_id = ?", (member_id,)
+    ).fetchone()
+    return {
+        "loans_total": loans[0],
+        "loans_open": loans[1],
+        "loans_overdue": loans[2],
+        "unpaid_fines_cents": loans[3],
+        "holds_waiting": holds[0],
+        "holds_ready": holds[1],
+        "ratings": ratings[0],
+    }
+
+
 def member_may_borrow(conn, member_id):
     return sum_unpaid_fines_for_member(conn, member_id) < UNPAID_FINES_LIMIT_CENTS
 

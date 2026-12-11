@@ -384,6 +384,18 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
 
         return _retry_on_locked(conn, read)
 
+    @app.get("/members/{member_id}/summary")
+    def member_summary(member_id: int, conn=Depends(request_db)):
+        def read():
+            member = db.get_member(conn, member_id)
+            if member is None:
+                raise _ApiError(404, "member not found")
+            today_iso = clock.today().isoformat()
+            counts = db.member_summary_counts(conn, member_id, today_iso)
+            return {"member_id": member["id"], "name": member["name"], **counts}
+
+        return _retry_on_locked(conn, read)
+
     @app.patch("/members/{member_id}")
     def update_member(
         member_id: int, payload: MemberUpdate, conn=Depends(request_db)
