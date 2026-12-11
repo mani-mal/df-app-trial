@@ -416,7 +416,8 @@ the next waiting hold before any borrow is decided.
 ### `GET /reports/overdue`
 
 Open loans whose due date is before today, most overdue first. Query params: `min_days`
-(1+), `format=csv` for `text/csv` output.
+(1+), and `format`, which accepts only `csv` (`text/csv` output); any other value
+answers `422` with a `detail`. Without `format` the report is JSON.
 
 ```bash
 curl -s http://127.0.0.1:8000/reports/overdue
@@ -441,8 +442,9 @@ Open loans whose due date falls between today and today + `days` inclusive; over
 returned loans are not listed. Each entry carries `days_left`, the number of days from
 today to the due date (0 on the due date). Entries are ordered by `due_on` ascending, then
 `loan_id` ascending. Query params: `days` (0 to 30, default 3; a value out of range or not
-an integer answers `422` with a `detail`) and `format=csv` for `text/csv` output with the
-same columns.
+an integer answers `422` with a `detail`) and `format`, which accepts only `csv`
+(`text/csv` output with the same columns); any other value answers `422` with a `detail`.
+Without `format` the report is JSON.
 
 ```bash
 curl -s 'http://127.0.0.1:8000/reports/due-soon?days=3'

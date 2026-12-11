@@ -168,6 +168,12 @@ class TestDueSoonReportJson:
         assert response.status_code == 200
         assert response.json() == []
 
+    @pytest.mark.parametrize("format", ["xml", "CSV"])
+    def test_invalid_format_is_422(self, client, format):
+        response = client.get("/reports/due-soon", params={"format": format})
+        assert response.status_code == 422
+        assert isinstance(response.json()["detail"], str)
+
 
 class TestDueSoonReportCsv:
     def test_csv_header_and_row_match_json_entry(self, client, monkeypatch):
@@ -194,3 +200,27 @@ class TestDueSoonReportCsv:
         assert response.status_code == 200
         assert response.headers["content-type"].startswith("text/csv")
         assert response.text == "loan_id,book_id,title,member_id,name,email,due_on,days_left\r\n"
+
+    def test_csv_quotes_title_and_name_with_comma_and_quote(self, client, monkeypatch):
+        monkeypatch.setattr(clock, "today", lambda: datetime.date(2026, 1, 13))
+        book = add_book(client, title='Smile, "Joy" Life', copies=2)
+        member = add_member(client, name='Ada, "Ada"', email="ada@example.com")
+        create_loan(client, book["id"], member["id"], days=7)
+        monkeypatch.setattr(clock, "today", lambda: datetime.date(2026, 1, 20))
+        response = client.get("/reports/due-soon", params={"format": "csv"})
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/csv")
+        lines = response.text.splitlines()
+        assert lines[0] == "loan_id,book_id,title,member_id,name,email,due_on,days_left"
+        assert lines[1] == '1,1,"Smile, ""Joy"" Life",1,"Ada, ""Ada""",ada@example.com,2026-01-20,0'
+        rows = list(csv.reader(io.StringIO(response.text)))
+        assert rows[1] == [
+            "1",
+            "1",
+            'Smile, "Joy" Life',
+            "1",
+            'Ada, "Ada"',
+            "ada@example.com",
+            "2026-01-20",
+            "0",
+        ]

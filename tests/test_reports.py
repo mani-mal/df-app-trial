@@ -139,6 +139,12 @@ class TestOverdueReportJson:
         assert response.status_code == 200
         assert response.json() == []
 
+    @pytest.mark.parametrize("format", ["xml", "CSV"])
+    def test_invalid_format_is_422(self, client, format):
+        response = client.get("/reports/overdue", params={"format": format})
+        assert response.status_code == 422
+        assert isinstance(response.json()["detail"], str)
+
 
 class TestOverdueReportCsv:
     def test_csv_quotes_title_with_comma_and_quote(self, client, monkeypatch):
