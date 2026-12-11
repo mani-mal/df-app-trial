@@ -108,6 +108,21 @@ def _retry_on_locked(conn, operation):
             time.sleep(_BUSY_RETRY_DELAY_SECONDS)
 
 
+def _parse_import_copies(raw: str):
+    if raw == "":
+        return 1, None
+    if not raw.isascii() or not raw.isdecimal():
+        return None, "copies must be an int >= 1"
+    count = int(raw)
+    if count < 1 or count > 1000000:
+        return None, "copies must be an int >= 1"
+    return count, None
+
+
+async def _read_request_body(request: Request) -> bytes:
+    return await request.body()
+
+
 def create_app(db_path: str = "reading_list.db") -> FastAPI:
     from reading_list import db
 
@@ -262,8 +277,9 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
         return _retry_on_locked(conn, lambda: db.get_book(conn, book_id))
 
     @app.post("/books/import", status_code=201)
-    async def import_books(request: Request, conn=Depends(request_db)):
-        body = await request.body()
+    def import_books(
+        body: bytes = Depends(_read_request_body), conn=Depends(request_db)
+    ):
         if len(body) > 1024 * 1024:
             raise _ApiError(422, "body must not exceed 1 MiB")
         try:
@@ -292,14 +308,7 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
             elif not author.strip():
                 error = "author must not be blank"
             else:
-                copies_value = copies.strip()
-                if copies_value != "":
-                    try:
-                        copies_int = int(copies_value)
-                    except ValueError:
-                        copies_int = 0
-                    if copies_int < 1:
-                        error = "copies must be an int >= 1"
+                copies_int, error = _parse_import_copies(copies)
             if error is None:
                 isbn_value = isbn.strip()
                 if isbn_value != "":
@@ -322,7 +331,10 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
             return JSONResponse(
                 status_code=422, content={"detail": "invalid rows", "errors": errors}
             )
-        book_ids = _retry_on_locked(conn, lambda: db.add_books(conn, books))
+        try:
+            book_ids = _retry_on_locked(conn, lambda: db.add_books(conn, books))
+        except ValueError as exc:
+            raise _ApiError(422, str(exc))
         return {"imported": len(book_ids), "ids": book_ids}
 
     @app.get("/books")
