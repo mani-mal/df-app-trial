@@ -112,12 +112,13 @@ def _parse_import_copies(raw: str):
     if raw == "":
         return 1, None
     if not raw.isascii() or not raw.isdecimal():
-        return None, "copies must be an int >= 1"
-    if len(raw) > 7:
         return None, "copies must be from 1 to 1000000"
-    count = int(raw)
+    digits = raw.lstrip("0")
+    if len(digits) > 7:
+        return None, "copies must be from 1 to 1000000"
+    count = int(digits) if digits else 0
     if count < 1 or count > 1000000:
-        return None, "copies must be an int >= 1"
+        return None, "copies must be from 1 to 1000000"
     return count, None
 
 

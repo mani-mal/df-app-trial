@@ -86,11 +86,15 @@ Import books from a `text/csv` body. The first line must be the header
 or a body that is not UTF-8 answers `422` with a `detail`.
 
 Each data row is checked like `POST /books`: `title` and `author` must not be
-blank, `copies` must be an integer of 1 or more (an empty `copies` means 1),
-and a non-blank `isbn` must be unique among the existing books and the file's
-other rows. If any row fails, nothing is imported and the answer is `422`
-with `{"detail": "invalid rows", "errors": [...]}`, one entry per failing
-row in row order, `row` counting data rows from 1.
+blank, and a non-blank `isbn` must be unique among the existing books and the
+file's other rows. `copies` follows its own rule for import: it is empty (which
+means 1) or ASCII digits only; leading zeros are allowed (`00000005` is 5), and
+after the leading zeros are removed, a value longer than 7 digits, or a value
+below 1 or above 1000000, is that row's error with exactly one message,
+`"copies must be from 1 to 1000000"`. (`POST /books` has no cap on `copies`;
+only the import rule above applies here.) If any row fails, nothing is
+imported and the answer is `422` with `{"detail": "invalid rows", "errors":
+[...]}`, one entry per failing row in row order, `row` counting data rows from 1.
 
 Otherwise every row is inserted in one transaction and the answer is `201`
 with `{"imported": count, "ids": [...]}` in file order.
