@@ -79,6 +79,34 @@ curl -s -X POST http://127.0.0.1:8000/books \
 
 (`HTTP/1.1 201 Created`)
 
+### `POST /books/import`
+
+Import books from a `text/csv` body. The first line must be the header
+`title,author,isbn,copies` in that order; any other header, a body over 1 MiB,
+or a body that is not UTF-8 answers `422` with a `detail`.
+
+Each data row is checked like `POST /books`: `title` and `author` must not be
+blank, `copies` must be an integer of 1 or more (an empty `copies` means 1),
+and a non-blank `isbn` must be unique among the existing books and the file's
+other rows. If any row fails, nothing is imported and the answer is `422`
+with `{"detail": "invalid rows", "errors": [...]}`, one entry per failing
+row in row order, `row` counting data rows from 1.
+
+Otherwise every row is inserted in one transaction and the answer is `201`
+with `{"imported": count, "ids": [...]}` in file order.
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/books/import \
+  -H 'Content-Type: text/csv' \
+  -d 'title,author,isbn,copies
+Dune,Frank Herbert,9780441172719,2
+Neuromancer,William Gibson,,
+```
+
+```json
+{"imported": 2, "ids": [1, 2]}
+```
+
 ### `GET /books`
 
 List books ordered by title, each with an `available` count, a `rating` and a
