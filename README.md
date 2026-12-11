@@ -435,6 +435,32 @@ loan_id,book_id,title,member_id,name,email,due_on,days_overdue
 1,1,Dune,1,Ada,ada@example.com,2026-01-24,3
 ```
 
+### `GET /reports/due-soon`
+
+Open loans whose due date falls between today and today + `days` inclusive; overdue and
+returned loans are not listed. Each entry carries `days_left`, the number of days from
+today to the due date (0 on the due date). Entries are ordered by `due_on` ascending, then
+`loan_id` ascending. Query params: `days` (0 to 30, default 3; a value out of range or not
+an integer answers `422` with a `detail`) and `format=csv` for `text/csv` output with the
+same columns.
+
+```bash
+curl -s 'http://127.0.0.1:8000/reports/due-soon?days=3'
+```
+
+```json
+[{"loan_id": 1, "book_id": 1, "title": "Dune", "member_id": 1, "name": "Ada", "email": "ada@example.com", "due_on": "2026-01-27", "days_left": 3}]
+```
+
+```bash
+curl -s 'http://127.0.0.1:8000/reports/due-soon?days=3&format=csv'
+```
+
+```
+loan_id,book_id,title,member_id,name,email,due_on,days_left
+1,1,Dune,1,Ada,ada@example.com,2026-01-27,3
+```
+
 ### `GET /reports/popular`
 
 The most-borrowed books over a recent window. A loan counts when its `loaned_on` is

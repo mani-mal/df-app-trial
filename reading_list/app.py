@@ -714,7 +714,19 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
             entries.sort(key=lambda entry: (-entry[7], entry[0]))
             if format == "csv":
                 return Response(
-                    content=_render_csv(entries),
+                    content=_render_csv(
+                        entries,
+                        (
+                            "loan_id",
+                            "book_id",
+                            "title",
+                            "member_id",
+                            "name",
+                            "email",
+                            "due_on",
+                            "days_overdue",
+                        ),
+                    ),
                     media_type="text/csv",
                 )
             return [
@@ -727,6 +739,67 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
                     "email": entry[5],
                     "due_on": entry[6],
                     "days_overdue": entry[7],
+                }
+                for entry in entries
+            ]
+
+        return _retry_on_locked(conn, read)
+
+    @app.get("/reports/due-soon")
+    def due_soon_report(
+        days: int = Query(3, ge=0, le=30),
+        format: Optional[str] = Query(None),
+        conn=Depends(request_db),
+    ):
+        def read():
+            today = clock.today()
+            rows = db.list_due_soon_open_loans(
+                conn,
+                today.isoformat(),
+                (today + timedelta(days=days)).isoformat(),
+            )
+            entries = []
+            for row in rows:
+                days_left = (date.fromisoformat(row["due_on"]) - today).days
+                entries.append(
+                    (
+                        row["loan_id"],
+                        row["book_id"],
+                        row["title"],
+                        row["member_id"],
+                        row["name"],
+                        row["email"],
+                        row["due_on"],
+                        days_left,
+                    )
+                )
+            if format == "csv":
+                return Response(
+                    content=_render_csv(
+                        entries,
+                        (
+                            "loan_id",
+                            "book_id",
+                            "title",
+                            "member_id",
+                            "name",
+                            "email",
+                            "due_on",
+                            "days_left",
+                        ),
+                    ),
+                    media_type="text/csv",
+                )
+            return [
+                {
+                    "loan_id": entry[0],
+                    "book_id": entry[1],
+                    "title": entry[2],
+                    "member_id": entry[3],
+                    "name": entry[4],
+                    "email": entry[5],
+                    "due_on": entry[6],
+                    "days_left": entry[7],
                 }
                 for entry in entries
             ]
@@ -763,21 +836,8 @@ def create_app(db_path: str = "reading_list.db") -> FastAPI:
     return app
 
 
-def _render_csv(entries) -> str:
-    header = ",".join(
-        _csv_field(name)
-        for name in (
-            "loan_id",
-            "book_id",
-            "title",
-            "member_id",
-            "name",
-            "email",
-            "due_on",
-            "days_overdue",
-        )
-    )
-    lines = [header]
+def _render_csv(entries, columns) -> str:
+    lines = [",".join(_csv_field(name) for name in columns)]
     for entry in entries:
         lines.append(",".join(_csv_field(value) for value in entry))
     return "\r\n".join(lines) + "\r\n"
