@@ -115,10 +115,14 @@ class TestImportBooks:
 
     def test_body_over_one_mib_is_422(self, client):
         add_book(client)
-        filler = "T" * (1024 * 1024 - len(CSV_HEADERS) - 10)
-        response = import_csv(client, CSV_HEADERS + f"{filler},A,,\n")
+        filler = "T" * 1024 * 1024
+        body = CSV_HEADERS + f"{filler},A,,\n"
+        assert len(body) > 1024 * 1024
+        response = client.post(
+            "/books/import", content=body, headers={"Content-Type": "text/csv"}
+        )
         assert response.status_code == 422
-        assert isinstance(response.json()["detail"], str)
+        assert response.json() == {"detail": "body must not exceed 1 MiB"}
         assert client.get("/books").json() != []
 
     def test_invalid_rows_are_listed_and_nothing_is_imported(self, client):
@@ -175,3 +179,50 @@ class TestImportBooks:
         assert book["author"] == "Smith, Jane"
         assert book["isbn"] is None
         assert book["copies"] == 2
+
+    @pytest.mark.parametrize(
+        "copies",
+        [
+            "99999999999999999999",
+            "1_0",
+            "+3",
+            " 3",
+            "\uFF15",  # full-width five
+        ],
+    )
+    def test_bad_copies_values_are_row_errors_and_import_nothing(self, client, copies):
+        add_book(client)
+        response = import_csv(
+            client, f"{CSV_HEADERS}Dune,Frank Herbert,,{copies}\n"
+        )
+        assert response.status_code == 422
+        assert response.json() == {
+            "detail": "invalid rows",
+            "errors": [{"row": 1, "detail": "copies must be an int >= 1"}],
+        }
+        assert client.get("/books").json() == [
+            {"id": 1, "title": "Dune", "author": "Frank Herbert", "isbn": None,
+             "copies": 1, "available": 1, "rating": None, "ratings": 0}
+        ]
+
+    def test_copies_of_one_million_is_accepted(self, client):
+        response = import_csv(
+            client, CSV_HEADERS + "Dune,Frank Herbert,,1000000\n"
+        )
+        assert response.status_code == 201
+        book = client.get(f"/books/{response.json()['ids'][0]}").json()
+        assert book["copies"] == 1000000
+
+    def test_isbn_inserted_after_precheck_is_422(self, client, monkeypatch):
+        from reading_list import db
+
+        def failing_add_books(conn, books):
+            raise ValueError("isbn already exists")
+
+        monkeypatch.setattr(db, "add_books", failing_add_books)
+        response = import_csv(
+            client, CSV_HEADERS + "Dune,Frank Herbert,9780441172719,1\n"
+        )
+        assert response.status_code == 422
+        assert response.json() == {"detail": "isbn already exists"}
+        assert client.get("/books").json() == []
