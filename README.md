@@ -426,11 +426,30 @@ curl -s http://127.0.0.1:8000/reports/overdue
 [{"loan_id": 1, "book_id": 1, "title": "Dune", "member_id": 1, "name": "Ada", "email": "ada@example.com", "due_on": "2026-01-24", "days_overdue": 3}]
 ```
 
-```bash
+ ```bash
 curl -s 'http://127.0.0.1:8000/reports/overdue?format=csv'
 ```
 
 ```
 loan_id,book_id,title,member_id,name,email,due_on,days_overdue
 1,1,Dune,1,Ada,ada@example.com,2026-01-24,3
+```
+
+### `GET /reports/popular`
+
+The most-borrowed books over a recent window. A loan counts when its `loaned_on` is
+within the last `days` days, today included (`loaned_on >= today - (days - 1)`);
+returned and open loans both count, and renewing a loan does not add a loan. Each
+entry carries the book's `rating` exactly as `GET /books/{book_id}` gives it
+(`null` while there are no ratings). Books are ordered by loan count descending,
+then title, then id. Query params: `days` (1 to 365, default 30) and `limit` (1 to
+50, default 10); a value out of range or not an integer answers `422` with a
+`detail`. Books without a counted loan in the window are not listed.
+
+```bash
+curl -s 'http://127.0.0.1:8000/reports/popular?days=30&limit=10'
+```
+
+```json
+[{"book_id": 1, "title": "Dune", "author": "Frank Herbert", "loans": 3, "rating": 4.5}, {"book_id": 2, "title": "Neuromancer", "author": "William Gibson", "loans": 1, "rating": null}]
 ```

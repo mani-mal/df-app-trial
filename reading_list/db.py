@@ -319,6 +319,21 @@ def list_overdue_open_loans(conn, today_iso):
     return [dict(row) for row in rows]
 
 
+def popular_books(conn, since_iso, limit):
+    rows = conn.execute(
+        "SELECT loans.book_id AS book_id, books.title, books.author, "
+        "COUNT(loans.id) AS loans "
+        "FROM loans "
+        "JOIN books ON books.id = loans.book_id "
+        "WHERE loans.loaned_on >= ? "
+        "GROUP BY loans.book_id, books.title, books.author "
+        "ORDER BY loans DESC, books.title, loans.book_id "
+        "LIMIT ?",
+        (since_iso, limit),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
 def count_overdue_open_loans_for_member(conn, member_id, today_iso):
     row = conn.execute(
         "SELECT COUNT(*) FROM loans "
